@@ -14,7 +14,7 @@ def test_cli_reports_version(capsys: CaptureFixture[str]) -> None:
 
     # Then
     assert result == 0
-    assert capsys.readouterr().out.strip() == "agentic-saga 0.1.0"
+    assert capsys.readouterr().out.strip() == "agentic-saga 0.2.0"
 
 
 def test_cli_prints_help_by_default(capsys: CaptureFixture[str]) -> None:

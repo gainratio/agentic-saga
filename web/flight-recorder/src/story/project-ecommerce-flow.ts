@@ -212,7 +212,11 @@ function toolState(events: readonly TraceEvent[], tool: string): FlowStepState {
   const matching = events.filter((event) => event.tool_name === tool);
   if (matching.length === 0) return "waiting";
   if (matching.some(confirmsEffect)) return "complete";
-  if (matching.some(needsAttention)) {
+  const unresolved = matching.filter(needsAttention);
+  if (unresolved.length > 0 && unresolved.every((event) => resolvedByHuman(events, event))) {
+    return "complete";
+  }
+  if (unresolved.length > 0) {
     const needsHuman = events.at(-1)?.after_status === "human_required";
     return needsHuman && matching.some((event) => event.direction === "compensation")
       ? "attention"
@@ -224,6 +228,21 @@ function toolState(events: readonly TraceEvent[], tool: string): FlowStepState {
 function confirmsEffect(event: TraceEvent): boolean {
   return (
     outputKind(event) === "effect_confirmed" || outputKind(event) === "reconcile_effect_confirmed"
+  );
+}
+
+/** A matching, authenticated human decision is the recovery evidence for that undo. */
+function resolvedByHuman(events: readonly TraceEvent[], compensation: TraceEvent): boolean {
+  return (
+    compensation.direction === "compensation" &&
+    compensation.operation_id !== null &&
+    events.some(
+      (event) =>
+        event.saga_seq > compensation.saga_seq &&
+        event.event_type === "human_resolved" &&
+        event.authority === "human" &&
+        event.operation_id === compensation.operation_id,
+    )
   );
 }
 

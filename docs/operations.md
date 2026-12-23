@@ -5,7 +5,7 @@ production-ready self-hosted Temporal Service. Keep Workflow code deterministic,
 side-effecting Activity idempotent and reconcilable, compensate confirmed effects automatically in
 reverse order, and ask a human only when automation cannot establish a safe outcome.
 
-This is the operator contract for v0.1. It separates behavior supplied by Agentic Saga from
+This is the operator contract for v0.2. It separates behavior supplied by Agentic Saga from
 durability supplied by Temporal.
 
 ## Runtime modes
@@ -158,7 +158,7 @@ The published budgets are deliberately small and testable:
 | Release-script branch coverage | at least 90% |
 | Frontend branch coverage | at least 90% |
 | Python complexity | Xenon grade A |
-| Browser behavior | gate passes |
+| Browser behavior | source and packaged-wheel Playwright gates pass; fresh-navigation p95 <= 2000 ms |
 | Runtime dependency | Temporal present |
 | Retired runtime | absent |
 | Public API | typed imports pass |
@@ -168,8 +168,10 @@ The published budgets are deliberately small and testable:
 
 The candidate must come from a clean exact commit and match its hosted Dagger run. Release scripts
 build one wheel and one source archive, verify SHA-256 manifests, install hash-pinned dependencies
-offline, and do not publish. Live model evaluation is separate and never substitutes for these
-deterministic checks.
+offline, and do not publish. Dagger installs the built wheel in a clean venv before the packaged
+browser suite and reports the measured p95 for each Python lane. The scheduled security audit also
+audits `.dagger/uv.lock`, the Dagger module's own locked environment. Live model evaluation is
+separate and never substitutes for these deterministic checks.
 
 ## Known limits
 

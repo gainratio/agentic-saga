@@ -60,6 +60,11 @@ class RuntimeMatrixProbe:
         self.measured.append((candidate, wheelhouse))
         await self.measurements.operation(len(self.measurements.completed))
 
+    async def p95(self, candidate: object) -> str:
+        assert len(self.measured) == len(main.PYTHON_IMAGES)
+        assert any(candidate is measured[0] for measured in self.measured)
+        return "123.456"
+
 
 async def _observe_failure_cleanup(probe: FailureProbe) -> tuple[str, ...]:
     try:
@@ -100,9 +105,10 @@ def test_runtime_matrix_parallelizes_proofs_but_serializes_measurements(
     probe = RuntimeMatrixProbe()
     monkeypatch.setattr(main, "_prove_runtime", probe.prove)
     monkeypatch.setattr(main, "_measure_runtime", probe.measure)
+    monkeypatch.setattr(main, "_browser_p95", probe.p95)
 
     # When the runtime matrix runs.
-    asyncio.run(main._runtime_matrix(object(), object(), object()))
+    measurements = asyncio.run(main._runtime_matrix(object(), object(), object()))
 
     # Then proof overlaps, while both measurements run alone and stay paired.
     expected = zip(main.PYTHON_IMAGES, main.RUNTIME_WHEELHOUSES, strict=True)
@@ -111,6 +117,7 @@ def test_runtime_matrix_parallelizes_proofs_but_serializes_measurements(
     assert probe.measured == [
         (probe.candidates[image], wheelhouse) for image, wheelhouse in expected
     ]
+    assert measurements == ("3.12=123.456", "3.13=123.456")
 
 
 def test_runtime_matrix_skips_measurement_after_proof_failure(

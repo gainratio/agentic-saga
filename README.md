@@ -254,7 +254,7 @@ underneath. `uv run agentic-saga demo --open` serves pre-recorded runs offline w
 
 ## What it does not do
 
-- **It is not released on PyPI yet.** Version 0.1.0 is installed from GitHub.
+- **It is not released on PyPI yet.** Version 0.2.0 is installed from GitHub.
 - **It cannot make an outside service safe to retry.** Your payment, credit, or stock service must
   accept a stable request ID so a repeated call is recognized. The example services are simulations.
 - **It needs a Temporal server.** The demo and examples start a throwaway one for you. Real use

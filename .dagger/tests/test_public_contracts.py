@@ -187,6 +187,7 @@ def _assert_runtime_phase_contract(source: str) -> None:
         "RELEASE_ROOT",
         "release-candidate",
         "FRONTEND_COVERAGE",
+        "run_packaged_browser_gate",
         "_quality_proof_command",
     )
     proof_runtime_steps = ("_proved_candidate", "return await proved.sync()")
@@ -520,6 +521,27 @@ def test_should_bind_shared_artifacts_and_preserve_runtime_stage_order() -> None
     # When its ordered proof handoffs are inspected.
     # Then measurement follows the verified wheel and every required proof stage.
     _assert_runtime_phase_contract(source)
+
+
+def test_should_pin_each_runtime_python_for_nested_poe_uv_runs() -> None:
+    # Given the adapter source and the two pinned runtime images.
+    source = MODULE.read_text()
+
+    # When the dependency stage and Python extraction are inspected.
+    # Then each lane exports its own interpreter so .python-version cannot override it.
+    body = _function_body(source, "_python_dependencies")
+    assert "UV_PYTHON" in body
+    assert "_python_version(image)" in body
+    assert main._python_version(main.PYTHON_IMAGES[0]) == "3.12"
+    assert main._python_version(main.PYTHON_IMAGES[1]) == "3.13"
+
+
+def test_should_reject_a_runtime_image_without_a_pinned_python_version() -> None:
+    # Given an unpinned image reference.
+    # When its Python version is needed for the lane environment.
+    # Then the adapter fails instead of guessing.
+    with pytest.raises(ValueError, match="runtime image"):
+        main._python_version("python:3.13-bookworm")
 
 
 def test_should_install_the_project_offline_without_build_isolation() -> None:
@@ -969,9 +991,10 @@ def test_should_orchestrate_ci_with_plain_async_collaborators(
         events.append("shared")
         return artifacts, frontend
 
-    async def matrix(*received: object) -> None:
+    async def matrix(*received: object) -> tuple[str, ...]:
         assert received == (verified, artifacts, frontend)
         events.append("matrix")
+        return ("3.12=123.456", "3.13=124.567")
 
     async def manifest(received: object) -> str:
         assert received is artifacts
@@ -987,8 +1010,45 @@ def test_should_orchestrate_ci_with_plain_async_collaborators(
     result = asyncio.run(_saga(source).ci("a" * 40, GAINRATIO_REPOSITORY))
 
     # Then the resolved source flows into both later orchestration phases.
-    assert result == f"Agentic Saga canonical Dagger gate passed\nSHA256SUMS\n{VALID_MANIFEST}"
+    assert result == (
+        "Agentic Saga canonical Dagger gate passed\n"
+        "packaged browser fresh-navigation p95 ms: 3.12=123.456, 3.13=124.567\n"
+        f"SHA256SUMS\n{VALID_MANIFEST}"
+    )
     assert events == ["resolve", "shared", "matrix", "manifest"]
+
+
+def test_should_audit_the_dagger_lock_inside_security() -> None:
+    # Given the public security entry point and its Dagger-lock audit stage.
+    source = MODULE.read_text()
+    adapter = _adapter_class(_tree(source))
+    method = next(item for item in _public_methods(adapter) if item.name == "security")
+    security = ast.unparse(method)
+    audit = _function_body(source, "_dagger_dependency_audit")
+
+    # When the audit stage is inspected.
+    # Then the locked module environment is audited separately from the root exports.
+    assert "_dagger_dependency_audit(verified)" in security
+    assert ".dagger/pyproject.toml" in source
+    assert ".dagger/uv.lock" in source
+    assert "pip-audit==" in audit
+    assert "--no-emit-local" in audit
+    assert "--requirement" in audit
+
+
+def test_should_surface_the_packaged_browser_p95_in_the_ci_result() -> None:
+    # Given the public CI entry point and its packaged-browser evidence stage.
+    source = MODULE.read_text()
+    adapter = _adapter_class(_tree(source))
+    method = next(item for item in _public_methods(adapter) if item.name == "ci")
+    ci = ast.unparse(method)
+    browser = _function_body(source, "_browser_p95")
+
+    # When the CI result composition and measurement reader are inspected.
+    # Then the measured p95 is returned to the caller and missing evidence fails closed.
+    assert "packaged browser fresh-navigation p95" in ci
+    assert "BROWSER_P95" in browser
+    assert "raise ValueError" in browser
 
 
 def test_should_propagate_security_audit_failure_before_frontend_work(

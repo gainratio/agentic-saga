@@ -212,8 +212,10 @@ To run one Temporal test file, copy the flags from `poe test-temporal`:
 What CI runs: the `Dagger` workflow (`.github/workflows/dagger.yml`, code in `.dagger/`) runs on
 every PR and push to `main`. It builds the wheel and source archive while running `pnpm gate` on
 Node 24 with Chromium. Then, on Python 3.12 and on 3.13, it runs `uv run poe gate`, installs and
-tests the built wheel and source archive (`poe release-candidate`), and measures the release. A
-separate `Dagger security audit` workflow audits Python and npm dependencies every Monday.
+tests the built wheel and source archive (`poe release-candidate`), installs the wheel in a clean
+venv to run the packaged browser suite, reports the measured p95, and measures the release. A
+separate `Dagger security audit` workflow audits root Python, Dagger-module Python (`.dagger/uv.lock`),
+and npm dependencies every Monday.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the short version of these rules and
 [SECURITY.md](../SECURITY.md) to report a vulnerability privately.

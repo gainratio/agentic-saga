@@ -189,10 +189,12 @@ operation identity, verified compensation, and an unverifiable compensation that
 
 ## Current boundary
 
-V0.1 ships the source workbench, bundled static assets, four generated redacted traces, a
+V0.2 ships the source workbench, bundled static assets, four generated redacted traces, a
 strict package-resource loader, exclusive materialization, loopback serving, the `agentic-saga demo`
 entry point, a guided ecommerce flow, user-controlled Story/Ledger/Proof replay, keyboard and
 reduced-motion behavior, responsive 320px layouts, and source plus packaged-wheel browser gates.
+Dagger installs the built wheel in a clean venv, runs the six-test packaged-wheel Playwright suite
+with its 2,000 ms fresh-navigation p95 budget, and reports the measured p95 for each Python lane.
 Every release candidate requires a clean exact-commit measurement and matching hosted CI evidence.
 
 It is not a live monitor, workflow editor, operations control plane, general web API, hosted

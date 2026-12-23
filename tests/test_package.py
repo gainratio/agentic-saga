@@ -5,7 +5,7 @@ import agentic_saga
 
 
 def test_package_exposes_initial_version() -> None:
-    assert agentic_saga.__version__ == "0.1.0"
+    assert agentic_saga.__version__ == "0.2.0"
 
 
 def test_should_define_poe_lint_task_when_inspecting_project_metadata() -> None:

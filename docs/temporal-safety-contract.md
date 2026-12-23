@@ -5,7 +5,7 @@ validates that choice, records state, executes I/O through Activities, compensat
 in reverse order, and pauses for an authenticated human only when automation cannot prove a safe
 next step.
 
-## Exact v0.1 claims
+## Exact v0.2 claims
 
 Agentic Saga provides:
 
