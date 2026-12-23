@@ -180,11 +180,19 @@ def _source_layer(
     return base.with_directory(SOURCE_ROOT, source, include=list(paths))
 
 
+def _python_version(image: str) -> str:
+    match = re.match(r"python:(\d+\.\d+)\.", image)
+    if match is None:
+        raise ValueError("runtime image must pin a Python version")
+    return match.group(1)
+
+
 def _python_dependencies(source: dagger.Directory, image: str) -> dagger.Container:
     uv = dag.container().from_(UV_IMAGE).file("/uv")
     base = dag.container().from_(image).with_file("/usr/local/bin/uv", uv)
     base = _source_layer(base, source, PYTHON_LOCK_INPUTS).with_workdir(SOURCE_ROOT)
     base = base.with_env_variable("UV_PROJECT_ENVIRONMENT", "/opt/venv")
+    base = base.with_env_variable("UV_PYTHON", _python_version(image))
     return base.with_exec(
         ["uv", "sync", "--frozen", "--all-groups", "--all-extras", "--no-install-project"]
     )

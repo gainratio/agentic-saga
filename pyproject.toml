@@ -201,7 +201,7 @@ release-candidate = "bash scripts/verify_release_candidate.sh dist/release"
 
 [tool.poe.env]
 COVERAGE_FILE = ".coverage-core"
-UV_PYTHON = "3.13"
+UV_PYTHON = { default = "3.13" }
 
 [tool.poe.tasks.lint]
 shell = "ruff check --fix . && ruff format ."

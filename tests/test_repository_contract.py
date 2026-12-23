@@ -25,7 +25,7 @@ def test_gate_runs_temporal_tests_and_release_proof() -> None:
     tasks = poe["tasks"]
 
     assert poe["env"]["COVERAGE_FILE"] == ".coverage-core"
-    assert poe["env"]["UV_PYTHON"] == "3.13"
+    assert poe["env"]["UV_PYTHON"] == {"default": "3.13"}
     assert tasks["test-temporal"] == (
         "pytest -m temporal --force-enable-socket --cov=src/agentic_saga --cov-branch --cov-append"
     )

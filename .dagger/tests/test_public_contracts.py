@@ -523,6 +523,27 @@ def test_should_bind_shared_artifacts_and_preserve_runtime_stage_order() -> None
     _assert_runtime_phase_contract(source)
 
 
+def test_should_pin_each_runtime_python_for_nested_poe_uv_runs() -> None:
+    # Given the adapter source and the two pinned runtime images.
+    source = MODULE.read_text()
+
+    # When the dependency stage and Python extraction are inspected.
+    # Then each lane exports its own interpreter so .python-version cannot override it.
+    body = _function_body(source, "_python_dependencies")
+    assert "UV_PYTHON" in body
+    assert "_python_version(image)" in body
+    assert main._python_version(main.PYTHON_IMAGES[0]) == "3.12"
+    assert main._python_version(main.PYTHON_IMAGES[1]) == "3.13"
+
+
+def test_should_reject_a_runtime_image_without_a_pinned_python_version() -> None:
+    # Given an unpinned image reference.
+    # When its Python version is needed for the lane environment.
+    # Then the adapter fails instead of guessing.
+    with pytest.raises(ValueError, match="runtime image"):
+        main._python_version("python:3.13-bookworm")
+
+
 def test_should_install_the_project_offline_without_build_isolation() -> None:
     # Given the project is overlaid onto a fully provisioned dependency environment.
     body = _function_body(MODULE.read_text(), "_install_project")

@@ -36,7 +36,7 @@ Run `uv run poe gate` before every commit:
 - **Scar (overstated `proof_for_success` default):** `proof_for_success` defaults to `False`; docs and code must state that fresh proof reads apply specifically to steps declaring `proof_for_success=True`.
 - **Scar (100-column line width & strict typing on scripts):** Both `src/` and `scripts/` run under `ruff format --check`, `mypy --strict`, and `xenon A/A/A`.
 
-- **Scar (Python 3.14 venv trap):** `scripts/build_runtime_wheelhouse.sh` requires Python `3.12` or `3.13`. `.python-version`, `requires-python = ">=3.12,<3.14"`, and `UV_PYTHON=3.13` in `[tool.poe.env]` keep plain `uv run poe gate` on Python 3.13 even when the host provides 3.14, including nested `uv run` calls inside Poe tasks. `uv run --python 3.13 poe gate` remains an explicit override.
+- **Scar (Python 3.14 venv trap):** `scripts/build_runtime_wheelhouse.sh` requires Python `3.12` or `3.13`. `.python-version` (3.13), `requires-python = ">=3.12,<3.14"`, and the `UV_PYTHON` default of 3.13 in `[tool.poe.env]` keep plain `uv run poe gate` on Python 3.13 even when the host provides 3.14, including nested `uv run` calls inside Poe tasks. Dagger exports its lane's interpreter (`UV_PYTHON=3.12` or `3.13`) so `.python-version` cannot override the 3.12 matrix lane. `uv run --python 3.13 poe gate` remains an explicit override.
 
 ## Commands
 
