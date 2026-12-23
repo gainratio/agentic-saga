@@ -6,9 +6,51 @@ All notable changes to Agentic Saga are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Added
 
+- **Four-layer customer order-concern flow (#74):** free-form concern intake that politely declines
+  non-order prompts before starting a Workflow, Jev-via-OpenRouter step selection over only the
+  currently eligible capabilities, durable Temporal state for the four-step replacement flow, and
+  deterministic paired forward/undo tools. `uv run poe demo` now runs this flow by default, with
+  happy-path, lost-response, compensation-failure, and non-order scenarios in the Flight Recorder.
 - `CLAUDE.md` canonical engineering instructions and `## Under the hood (for developers)` source-layout overview in `README.md`.
+- `.python-version` and `UV_PYTHON=3.13` in the Poe environment, so the documented local gate uses
+  Python 3.13 on hosts that also provide 3.14, including nested `uv run` calls.
+- Dagger runs the six-test packaged-wheel Playwright suite after installing the built wheel in a
+  clean venv, including the 2,000 ms fresh-navigation p95 budget, and reports the measured p95 for
+  each Python lane.
+- The scheduled Dagger security audit now audits the Dagger module's own `.dagger/uv.lock`
+  environment in addition to the root Python exports and npm dependencies.
+
+### Changed
+
+- The package now declares Python `>=3.12,<3.14`, matching the runtimes the release wheelhouse and
+  CI matrix support.
+- Upgraded the evaluated optional dependencies: `pydantic-ai-slim[openrouter]` 2.84.0,
+  `typesafe-sdk` 0.7.6, and `openrouter` 1.3.351; the lock also moves `temporalio` 1.38.0. The
+  pinned dependency notices were updated with them.
+- The Flight Recorder's current-boundary and operations documentation now describe the packaged
+  browser gate and the Dagger-lock audit that CI actually runs.
+
+### Fixed
+
+- **The Flight Recorder no longer contradicts itself after a human resolves an uncertain undo.**
+  `human_resolved` evidence now upgrades the matching unresolved compensation step to complete in
+  the flow projection, so a resolved order matches the `Safely undone` header and its confirmed
+  undo count instead of still showing `Checking…`.
+- **The documented local gate works on a host whose default Python is 3.14.** The project-level
+  Python pin and Poe environment keep the nested `uv run` calls on 3.13, avoiding the
+  release-contract failure caused by a host-Python `.venv`.
+
+### Security
+
+- Merged dependency and security fixes after `v0.1.0`: `opentelemetry-api` 1.45.2 in the root and
+  Dagger locks (#75, #76), `vite` 8.3.7 for GHSA-p4f5-76q4-ffq7 (#79), `filelock` 4.3.0 in the
+  Dagger lock for its open advisories (#80), and `parse5` 8.1.1 for GHSA-wp8c-jm64-5g84 (#82).
+- Scheduled Dependabot version updates were disabled (#81) in favor of reviewed, explicit
+  dependency changes.
 
 ## [0.1.0] - 2026-11-10
 

@@ -4,7 +4,7 @@ Canonical agent instructions for `gainratio/agentic-saga`.
 
 ## Status & Portfolio Pointers
 
-- **Package version:** `0.1.0` (`src/agentic_saga/_version.py`, Python `>=3.12`, MIT)
+- **Package version:** `0.2.0` (`src/agentic_saga/_version.py`, Python `>=3.12,<3.14`, MIT)
 - **Portfolio hub:** `https://open-source.gainratio.com/agentic-saga/`
 - **Portfolio engineering standard §8 (WASM):** Not applicable — Python library on Temporal Python SDK plus React Flight Recorder viewer (`web/flight-recorder/`); zero WASM modules.
 - **Portfolio engineering standard §3.1–§3.4:**
@@ -36,12 +36,12 @@ Run `uv run poe gate` before every commit:
 - **Scar (overstated `proof_for_success` default):** `proof_for_success` defaults to `False`; docs and code must state that fresh proof reads apply specifically to steps declaring `proof_for_success=True`.
 - **Scar (100-column line width & strict typing on scripts):** Both `src/` and `scripts/` run under `ruff format --check`, `mypy --strict`, and `xenon A/A/A`.
 
-- **Scar (Python 3.14 venv trap):** `scripts/build_runtime_wheelhouse.sh` requires Python `3.12` or `3.13`; running `uv run poe gate` with a default Python `3.14` `.venv` fails `tests/test_release_contract.py`. Always pin `--python 3.13` (`uv run --python 3.13 poe gate`) locally when Python 3.14 is installed on the host.
+- **Scar (Python 3.14 venv trap):** `scripts/build_runtime_wheelhouse.sh` requires Python `3.12` or `3.13`. `.python-version`, `requires-python = ">=3.12,<3.14"`, and `UV_PYTHON=3.13` in `[tool.poe.env]` keep plain `uv run poe gate` on Python 3.13 even when the host provides 3.14, including nested `uv run` calls inside Poe tasks. `uv run --python 3.13 poe gate` remains an explicit override.
 
 ## Commands
 
 ```sh
-uv run --python 3.13 poe gate              # full Python gate: lint, format, mypy, xenon A, unit + Temporal BDD + release-script cov
-uv run --python 3.13 poe demo              # launch local Temporal + live Flight Recorder demo (no API key)
-uv run --python 3.13 poe release-candidate # build and verify clean wheel + sdist release artifacts
+uv run poe gate              # full Python gate: lint, format, mypy, xenon A, unit + Temporal BDD + release-script cov
+uv run poe demo              # launch local Temporal + live Flight Recorder demo (no API key)
+uv run poe release-candidate # build and verify clean wheel + sdist release artifacts
 ```

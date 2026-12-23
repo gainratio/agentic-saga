@@ -25,12 +25,30 @@ def test_gate_runs_temporal_tests_and_release_proof() -> None:
     tasks = poe["tasks"]
 
     assert poe["env"]["COVERAGE_FILE"] == ".coverage-core"
+    assert poe["env"]["UV_PYTHON"] == "3.13"
     assert tasks["test-temporal"] == (
         "pytest -m temporal --force-enable-socket --cov=src/agentic_saga --cov-branch --cov-append"
     )
     assert "test-temporal" in tasks["gate"]
     assert "release-script-test" in tasks["gate"]
     assert "release-script-coverage" in tasks["gate"]
+
+
+def test_local_gate_stays_on_supported_python() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+
+    assert project["requires-python"] == ">=3.12,<3.14"
+    assert (ROOT / ".python-version").read_text().strip() == "3.13"
+
+
+def test_packaged_browser_gate_installs_the_built_wheel_in_a_clean_venv() -> None:
+    source = (ROOT / "scripts" / "run_packaged_browser_gate.sh").read_text()
+
+    assert "set -euo pipefail" in source
+    assert "uv venv" in source
+    assert "AGENTIC_SAGA_CLI" in source
+    assert "test:e2e:packaged" in source
+    assert "browser-p95-ms.txt" in source
 
 
 def test_release_build_is_locked_hashed_and_nonpublishing() -> None:

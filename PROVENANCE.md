@@ -30,12 +30,14 @@ a production Temporal Service.
 The release-candidate command builds from `git archive HEAD`, creates exactly one wheel and one
 source archive, verifies SHA-256 digests, installs hash-pinned runtime dependencies without an
 index, installs the wheel without dependency resolution, checks the environment, and verifies the
-CLI and Temporal public surface. It does not publish.
+CLI and Temporal public surface. Dagger then installs that same wheel in a clean venv and runs the
+six-test packaged-wheel Playwright suite, including the 2,000 ms fresh-navigation p95 budget. The
+measured p95 for each Python lane is part of the successful CI result. It does not publish.
 
 The measurement report proves these shipped surfaces:
 
 - core, frontend, and release-script branch coverage;
-- Python complexity and browser behavior gates;
+- Python complexity and source plus packaged-wheel browser gates;
 - Temporal as the runtime dependency and absence of the retired runtime packages;
 - typed public API imports and Temporal integration Legos;
 - Temporal tests as part of the exact quality gate;

@@ -40,7 +40,10 @@ FRONTEND_COVERAGE: Final = "/src/web/flight-recorder/coverage"
 WEB_NODE_MODULES: Final = "/src/web/flight-recorder/node_modules"
 BROWSER_CACHE: Final = "/root/.cache/ms-playwright"
 QUALITY_PROOF: Final = "/src/dist/release/quality-proof.json"
+BROWSER_P95: Final = "/src/dist/release/browser-p95-ms.txt"
 PYTHON_LOCK_INPUTS: Final = ("pyproject.toml", "uv.lock")
+DAGGER_LOCK_INPUTS: Final = (".dagger/pyproject.toml", ".dagger/uv.lock")
+PIP_AUDIT_VERSION: Final = "2.10.1"
 FRONTEND_LOCK_INPUTS: Final = (
     "web/flight-recorder/package.json",
     "web/flight-recorder/pnpm-lock.yaml",
@@ -325,6 +328,7 @@ def _proved_candidate(
     candidate = gated.with_directory(RELEASE_ROOT, artifacts)
     candidate = candidate.with_exec(["uv", "run", "poe", "release-candidate"])
     proved = candidate.with_directory(FRONTEND_COVERAGE, frontend.coverage)
+    proved = proved.with_exec(["bash", "scripts/run_packaged_browser_gate.sh", RELEASE_ROOT])
     return proved.with_exec(_quality_proof_command())
 
 
@@ -355,14 +359,57 @@ async def _shared_outputs(
     return artifacts, _frontend_artifacts(dependencies, frontend_builder)
 
 
+async def _browser_p95(candidate: dagger.Container) -> str:
+    value = (await candidate.file(BROWSER_P95).contents()).strip()
+    if not re.fullmatch(r"\d+\.\d+", value):
+        raise ValueError("packaged browser gate produced no valid p95 measurement")
+    return value
+
+
 async def _runtime_matrix(
     source: dagger.Directory, artifacts: dagger.Directory, frontend: FrontendArtifacts
-) -> None:
+) -> tuple[str, ...]:
     lanes = tuple(zip(PYTHON_IMAGES, RUNTIME_WHEELHOUSES, strict=True))
     operations = (_prove_runtime(source, image, artifacts, frontend) for image, _ in lanes)
     candidates = await _bounded_gather(*operations, limit=2)
     for candidate, (_, wheelhouse) in zip(candidates, lanes, strict=True):
         await _measure_runtime(candidate, wheelhouse)
+    measurements = [
+        f"{wheelhouse.rsplit('/', 1)[-1]}={await _browser_p95(candidate)}"
+        for candidate, (_, wheelhouse) in zip(candidates, lanes, strict=True)
+    ]
+    return tuple(measurements)
+
+
+def _dagger_dependency_audit(source: dagger.Directory) -> dagger.Container:
+    uv = dag.container().from_(UV_IMAGE).file("/uv")
+    base = dag.container().from_(PYTHON_IMAGES[-1]).with_file("/usr/local/bin/uv", uv)
+    base = _source_layer(base, source, DAGGER_LOCK_INPUTS).with_workdir(f"{SOURCE_ROOT}/.dagger")
+    exported = base.with_exec(
+        [
+            "uv",
+            "export",
+            "--frozen",
+            "--all-groups",
+            "--no-emit-project",
+            "--no-emit-local",
+            "--no-hashes",
+            "--format",
+            "requirements.txt",
+            "--output-file",
+            "/dagger-requirements.txt",
+        ]
+    )
+    return exported.with_exec(
+        [
+            "uv",
+            "tool",
+            "run",
+            f"pip-audit=={PIP_AUDIT_VERSION}",
+            "--requirement",
+            "/dagger-requirements.txt",
+        ]
+    )
 
 
 @object_type
@@ -384,14 +431,20 @@ class AgenticSaga:
         """Run guarded Temporal, frontend, and measured release gates."""
         verified = await _release_source(self.source, commit_sha, repository)
         artifacts, frontend = await _shared_outputs(verified)
-        await _runtime_matrix(verified, artifacts, frontend)
+        measurements = await _runtime_matrix(verified, artifacts, frontend)
         manifest = await _artifact_manifest(artifacts)
-        return f"Agentic Saga canonical Dagger gate passed\nSHA256SUMS\n{manifest}"
+        browsers = ", ".join(measurements)
+        return (
+            "Agentic Saga canonical Dagger gate passed\n"
+            f"packaged browser fresh-navigation p95 ms: {browsers}\n"
+            f"SHA256SUMS\n{manifest}"
+        )
 
     @function
     async def security(self, commit_sha: str, repository: str) -> str:
         """Run guarded locked Python and frontend dependency audits."""
         verified = await _release_source(self.source, commit_sha, repository)
         await _dependency_audit(verified, commit_sha, repository)
+        await _dagger_dependency_audit(verified).sync()
         await _node(verified).with_exec(["pnpm", "audit"]).sync()
-        return "Agentic Saga dependency audits passed"
+        return "Agentic Saga dependency audits passed (root, Dagger lock, and npm)"
