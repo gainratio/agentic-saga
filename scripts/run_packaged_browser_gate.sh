@@ -48,10 +48,16 @@ esac
 }
 
 release_python="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-[[ "$release_python" == "3.12" || "$release_python" == "3.13" ]] || {
-  printf 'packaged browser gate requires Python 3.12 or 3.13\n' >&2
-  exit 1
-}
+if [[ "$release_python" != "3.12" && "$release_python" != "3.13" ]]; then
+  available="$(find "$canonical_release/wheelhouses" -mindepth 1 -maxdepth 1 -type d \
+    \( -name '3.12' -o -name '3.13' \) -print 2>/dev/null || true)"
+  available_count="$(printf '%s\n' "$available" | grep -c . || true)"
+  [[ "$available_count" == "1" ]] || {
+    printf 'packaged browser gate requires one Python 3.12 or 3.13 wheelhouse\n' >&2
+    exit 1
+  }
+  release_python="$(basename "$available")"
+fi
 wheel_count="$(find "$canonical_release" -maxdepth 1 -name '*.whl' | wc -l | tr -d ' ')"
 [[ "$wheel_count" == "1" ]] || {
   printf 'release directory must contain one wheel\n' >&2
