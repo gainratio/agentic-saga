@@ -1,13 +1,12 @@
 # Use Agentic Saga in your own app
 
-TL;DR: you register each step your job can take, pair every step that changes something with the
-step that undoes it, plug in something that picks the next step (a script or an AI model), and
-run it on Temporal. The library checks every choice, runs the step, proves the end result, and
-undoes finished steps newest-first when the job cannot be proven done.
+This guide shows you how to add Agentic Saga to your own Python app. You list the steps your job
+can take, name the step that undoes each one, choose what picks the next step (a script or an AI
+model), and run it on Temporal.
 
-This guide walks through the smallest complete program,
-[`examples/quickstart/trip.py`](../examples/quickstart/trip.py), then covers what changes when you
-move from that example to real services. The README shows the short version.
+It starts with the smallest complete program,
+[`examples/quickstart/trip.py`](../examples/quickstart/trip.py), and then covers what changes when
+you connect real services. To watch a demo first, see the [README](../README.md#try-it).
 
 ## 1. Install
 
@@ -40,6 +39,64 @@ Temporal's Rust core may also print a `WARN ... Temporal Server 1.16.0 or newer 
 first. It comes from the throwaway test server and is harmless. The file also runs unchanged in
 your own project after the install line above (`python trip.py`).
 
+Here is the code in three pieces, copied from that file. A test fails if the two stop matching.
+First, register each step that changes something, and name the step that undoes it:
+
+```python
+def build_registry(forward: list[str], undo: list[str]) -> ToolRegistry:
+    return ToolRegistry(
+        (
+            booking("book_flight", "cancel_flight", forward),
+            booking("book_hotel", "cancel_hotel", forward),
+            booking("cancel_flight", None, undo),
+            booking("cancel_hotel", None, undo),
+            ReadToolDefinition("confirm_trip", Trip, TripCheck, FakeTripCheck(forward)),
+        )
+    )
+```
+
+`booking(...)` wraps your API call in an `EffectToolDefinition`; `confirm_trip` is a read-only
+check. Then tell the workflow the order of the steps and which check proves the job is done:
+
+```python
+WORKFLOW_TOOLS = (
+    WorkflowTool(name="book_flight", kind="effect", compensation_tool="cancel_flight"),
+    WorkflowTool(
+        name="book_hotel",
+        kind="effect",
+        compensation_tool="cancel_hotel",
+        prerequisites=("book_flight",),
+    ),
+    WorkflowTool(
+        name="confirm_trip", kind="read", proof_for_success=True, prerequisites=("book_hotel",)
+    ),
+)
+```
+
+Finally, start a worker (the process that runs the steps) and the saga, and wait for the result.
+`ScriptedAgent()` picks the steps from a fixed list. To let an AI model pick them, build a driver
+from the [agent adapter guide](agent-adapter.md) and pass it instead. To read a customer's message
+before any job starts, as the demo does, call `start_concern_saga(...)` in place of
+`start_saga(...)`. The demo matches words. To have an AI model read the message, use
+`build_pydantic_ai_concern_classifier(...)`:
+
+```python
+    activities = TemporalActivities(ScriptedAgent(), build_registry(forward, undo), BUDGET)
+    async with (
+        await WorkflowEnvironment.start_time_skipping(
+            data_converter=pydantic_data_converter
+        ) as env,
+        build_worker(
+            env.client,
+            task_queue=TASK_QUEUE,
+            activities=activities,
+            human_resolution_activity=no_human_operator,
+        ),
+    ):
+        handle = await start_saga(env.client, trip_saga(), task_queue=TASK_QUEUE)
+        state = await handle.result()
+```
+
 The file has seven numbered blocks. Here is what each one is for:
 
 | Block | What you write | Why |
@@ -61,8 +118,12 @@ A few rules the example follows that are easy to miss:
   `tool_contract_mismatch`.
 - **An undo step receives the forward step's arguments merged with its result,** filtered to the
   undo step's input fields. Give the forward and undo steps compatible input models.
-- **A proof step must return `verified: true` to count as success.** Anything else means the job
-  is not proven, which starts the undo.
+- **Mark one check as the proof that the job worked.** Put `proof_for_success=True` on a read-only
+  step that looks at the real state again. It must return `verified: true`. Anything else means the
+  job is not proven, which starts the undo.
+- **Without a marked check, a job can't finish as a success.** It stops and waits for a person, with
+  the reason `terminal_proof_missing`. If you really can't check the result, set
+  `require_terminal_proof=False` on `SagaWorkflowInput`.
 - **`build_worker` needs a human sign-off activity** even if no undo in your app can fail. The
   example registers one that always refuses. See [Operations](operations.md) for a real one.
 
@@ -190,7 +251,7 @@ What it checks:
   stale and unauthorized Updates are rejected, and an authorized Update lets the undo finish.
 
 The readable behavior is in `tests/bdd/features/ecommerce_saga.feature`. To watch any of these
-scenarios live in your browser, run `uv run poe demo <scenario>`
+scenarios live in your browser, run `uv run poe demo-checkout <scenario>`
 (`happy-path`, `business-failure`, `lost-response`, or `compensation-failure`).
 
 ## Next

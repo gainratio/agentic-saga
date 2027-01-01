@@ -81,6 +81,16 @@ No probability model or Markov decision process is required. The LLM only needs 
 and produce arguments within a constrained schema. The hard transaction guarantees remain ordinary,
 testable code.
 
+## When to use something else
+
+| If you have | Use |
+| --- | --- |
+| Changes that all go to one database | A database transaction |
+| Steps that are always the same, in the same order, with no free-form request to read | Temporal on its own |
+| An agent that only reads or drafts, so nothing needs undoing | An agent framework calling tools directly |
+| A few routes you can write out by hand | Plain `if`/`else` code |
+| A free-form request that turns into changes in several systems, which must be undone if one fails | Agentic Saga |
+
 ## The ecommerce example
 
 The example is one application of the generic library, not a workflow baked into Agentic Saga.
@@ -130,11 +140,14 @@ safety.
 
 | Path | Responsibility |
 | --- | --- |
+| `src/agentic_saga/triage.py` | Reads a free-form message before any job starts, and declines it if the job doesn't apply: `start_concern_saga`, `ClassifiedConcernTriage`, and `build_pydantic_ai_concern_classifier` for using an AI model |
 | `src/agentic_saga/temporal/` | Workflow, Activities, typed client/Worker helpers, journal, trace projection |
 | `src/agentic_saga/contracts/` | Strict serializable values and public payload limits |
 | `src/agentic_saga/agents/` | Pydantic AI, Jev, and OpenRouter decision adapters |
 | `src/agentic_saga/manifest.py` | Bounded domain-neutral context manifests (`saga.yaml`) |
 | `src/agentic_saga/cli/`, `src/agentic_saga/demo/` | The `agentic-saga demo` command and its local recorder server |
+| `examples/quickstart/` | `trip.py`, the smallest complete program |
+| `examples/order_concern/` | The customer-support example that `uv run poe demo` runs |
 | `examples/ecommerce/` | Realistic provider, Worker, scenarios, and evaluation |
 | `web/flight-recorder/` | Accessible animated trace explorer |
 
@@ -263,20 +276,24 @@ the `saga.yaml` budgets. Never send a key through Temporal payloads.
 
 ## Data: what stays local and what leaves
 
-The ecommerce example runs entirely on your machine against simulated stores and a local test
-server; it needs no account or API key. In real use, every step's inputs and results are written to
-the Temporal server you connect to (your own, or Temporal Cloud). Only if you switch on the
-optional AI agent, the goal, the current public facts, and the list of allowed steps go to
-OpenRouter (a paid AI-model service), using your key. Nothing else is sent.
+Both examples run entirely on your machine against simulated services and a local test server. They
+need no account or API key. In real use, every step's inputs and results are written to the Temporal
+server you connect to (your own, or Temporal Cloud).
+
+An AI model is optional. If you connect one, it is sent the goal, the current public facts, and the
+list of allowed steps, using your key. That goes to OpenRouter (a paid AI-model service), or to
+TypeSafe AI if you call Jev directly. If you also have a model read the customer's message before the
+job starts (`build_pydantic_ai_concern_classifier`), the model you chose is sent that message too.
 
 ## Security model
 
 - **Checked:** every agent proposal is re-checked by the Workflow against the currently allowed
   tools, prerequisites, per-tool call limits, and global budgets. Success requires fresh proof from
   an authoritative read for every step marked `proof_for_success`; an effect with no proof read is
-  trusted on its own successful call. A human decision is accepted only after your application's verification
-  Activity authenticates its opaque authorization reference and it matches the current event and
-  operation.
+  trusted on its own successful call. A job with no step marked that way stops with
+  `terminal_proof_missing`, unless you set `require_terminal_proof=False`. A human decision is
+  accepted only after your application's verification Activity authenticates its opaque
+  authorization reference and it matches the current event and operation.
 - **Refuses rather than warns:** a proposal outside the allowed set is rejected; a lost response is
   reconciled before anything else happens; failed proof starts compensation; an undo that cannot be
   proven stops at `HUMAN_REQUIRED` instead of guessing; stale and unauthorized human Updates are

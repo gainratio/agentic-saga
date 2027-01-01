@@ -1,8 +1,9 @@
 # Saga Flight Recorder
 
-TL;DR: the console command turns redacted `RunTrace` 1.0 recordings into a read-only causal signal
-board on `127.0.0.1`. It never calls a model, executes a tool, resumes a Saga, or changes Saga
-state.
+The Flight Recorder is the browser page that shows what a job did, step by step. This guide covers
+watching a live run, replaying saved runs, and what each part of the page means. The page only
+shows recordings. It never calls an AI model, runs a step, or changes a job, and it is served on
+your own machine at `127.0.0.1`.
 
 ## Watch a live run
 
@@ -10,17 +11,19 @@ state.
 uv run poe demo
 ```
 
-This is the one-command demo from the README. `examples/ecommerce/live.py` starts a throwaway local
-Temporal server (`WorkflowEnvironment.start_local()`, downloaded on first use), runs one checkout
-saga with a scripted agent and simulated providers, and serves the recorder while the workflow is
-still running. Each time the workflow records new events, the script writes a fresh trace under a
-new file name and then points `traces/index.json` at it, with `"live": true` in the index. When the
-browser sees `live`, it checks every second instead of every three and shows a plain-language
-page meant for anyone, not only developers (`src/components/live-explainer.tsx`): one question as
-the title, two sentences on why the tool exists, a "Right now" caption that says what is happening
-and why, each step in everyday words ("Charge the card", "Refund the card"), and a plain summary at
-the end. The wording lives in `src/story/plain-live-story.ts`, and a test fails if words like
-"saga", "workflow" or "compensation" reach that view. The full developer recorder is folded under
+This is the demo from the README. `examples/order_concern/live.py` starts a throwaway local
+Temporal server (`WorkflowEnvironment.start_local()`, downloaded on first use), runs one
+customer-support saga with a scripted agent and simulated providers, and serves the recorder while
+the workflow is still running. `uv run poe demo-checkout` does the same for the checkout example
+(`examples/ecommerce/live.py`). Each time the workflow records new events, the script writes a fresh
+trace under a new file name and then points `traces/index.json` at it, with `"live": true` in the
+index. When the browser sees `live`, it checks every second instead of every three and shows a
+plain-language page meant for anyone, not only developers (`src/components/live-explainer.tsx`): one
+question as the title, two sentences on why the tool exists, a "Right now" caption that says what is
+happening and why, each step in everyday words ("Book an express courier", "Cancel the express
+courier"), and a plain summary at the end. The wording lives in `src/story/plain-live-story.ts`, and
+a test fails if words like "saga", "workflow" or "compensation" reach that view. The full developer
+recorder is folded under
 **Technical details for developers**; its header reads "Agentic Saga · live run" and shows
 **Running** or **Undoing earlier steps** until the outcome is recorded.
 

@@ -23,7 +23,7 @@ proof, stable operation identities, retries, reconciliation, and compensation or
 To watch one run live in your browser, with Temporal started for you:
 
 ```bash
-uv run poe demo                 # business-failure; or pass happy-path, lost-response, ...
+uv run poe demo-checkout        # business-failure; or pass happy-path, lost-response, ...
 ```
 
 To run against a Temporal server you start yourself:
