@@ -5,14 +5,14 @@ A Python library for AI agents that do multi-step jobs: if a step fails, the fin
 **[Watch the video](https://open-source.gainratio.com/agentic-saga/)** · **[Use it in your code](docs/integration.md)** · **[How it works](docs/ARCHITECTURE.md)**
 
 A customer tells your AI agent that their order never came. The agent sets a replacement aside,
-gives them a $15 credit, and books a courier. Then the depot reports that the first parcel is
-already on a truck. Now the courier, the credit, and the replacement all have to be taken back, or
-the shop ships twice.
+gives them a $15 credit, and books a courier. Then the missing parcel turns up on a delivery
+truck. Now all three have to be taken back, or the shop ships twice and pays a credit it doesn't
+owe.
 
-Agentic Saga does that for you. You write each step as a Python function and name the function that
-undoes it. The AI suggests the next step, and it can only pick from the steps your code allows. If
-something goes wrong halfway, the finished steps are undone, last one first. This is known as the
-saga pattern. If an undo can't be confirmed, the job stops and waits for a person.
+Agentic Saga does that for you. You write the code for each step and name the step that undoes it.
+The AI suggests the next step, and it can only pick from the steps your code allows. If something
+goes wrong halfway, the finished steps are undone, last one first. This is known as the saga
+pattern. If an undo can't be confirmed, the job stops and waits for a person.
 
 [Temporal](https://temporal.io), an open-source workflow engine, saves the progress, so a crash
 doesn't lose track of what was done.
@@ -29,8 +29,8 @@ cd agentic-saga
 uv run poe demo
 ```
 
-Your browser opens a page that plays the story above, one step at a time. The terminal ends like
-this, where "compensation" means undoing a step:
+Your browser opens and plays the story, one step at a time. The terminal ends like this, where
+"compensation" means undoing a step:
 
 ```text
   11 compensation_outcome_recorded cancel_express_courier -> compensating
@@ -40,11 +40,30 @@ this, where "compensation" means undoing a step:
 Live run finished: compensated_verified. Press Ctrl+C to stop the page.
 ```
 
-The shop, courier, and billing in this demo are fake, and a fixed script stands in for the AI.
-Temporal, the rules, and the undo steps are real. There are
-[other endings to try](examples/order_concern/README.md#run-it), such as a lost reply.
+The shop, courier, and billing are fake, and a fixed script stands in for the AI. Temporal, the
+rules, and the undo steps are real. You can
+[try other endings](examples/order_concern/README.md#run-it), such as a lost reply.
 
-To use it in your own project, follow [this guide](docs/integration.md).
+In your own code, you list the steps and what undoes each one. This is from a
+[small program that books a trip](examples/quickstart/trip.py):
+
+```python
+WORKFLOW_TOOLS = (
+    WorkflowTool(name="book_flight", kind="effect", compensation_tool="cancel_flight"),
+    WorkflowTool(
+        name="book_hotel",
+        kind="effect",
+        compensation_tool="cancel_hotel",
+        prerequisites=("book_flight",),
+    ),
+    WorkflowTool(
+        name="confirm_trip", kind="read", proof_for_success=True, prerequisites=("book_hotel",)
+    ),
+)
+```
+
+The last step checks that the trip is really booked. If it isn't, the hotel is cancelled, then the
+flight. [This guide](docs/integration.md) shows how to connect your own services.
 
 ## When to use it
 
@@ -61,28 +80,23 @@ You don't need it if:
 
 - It can't make another service safe to call twice. Your payment or stock service has to recognize
   a repeated request.
+- It can't take back something like a sent email. Send it after the job is done.
+- It can't run slow steps. Each one has 30 seconds.
 - It can't tell you whether your AI model chooses well.
-- It needs a Temporal server. The demo starts a throwaway one. For real use, run your own or use
-  Temporal Cloud.
+- For real use, you need a Temporal server: your own or Temporal Cloud.
 - What goes in and out of each step is stored in Temporal, so
   [turn on encryption](SECURITY.md) for private data.
 - If you connect an AI model, it is sent the goal, the current facts, the allowed steps, and any
   customer message you have it read.
-- It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not on PyPI.
+- It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not PyPI.
 
 ## Learn more
 
-- [Use it in your own app](docs/integration.md), [connect an AI model](docs/agent-adapter.md), and
-  [describe the job to it](docs/context-manifest.md).
-- [How it works](docs/ARCHITECTURE.md), the [exact rules](docs/temporal-safety-contract.md), an
-  [interactive map](docs/architecture/index.html), and
-  [why it uses Temporal](docs/adr/0001-temporal-runtime.md).
-- [Run it for real](docs/operations.md), and [the page that shows each run](docs/flight-recorder.md).
-- Examples: [customer support](examples/order_concern/README.md) and
-  [online checkout](examples/ecommerce/README.md).
-- [Work on the code](docs/GETTING_STARTED.md), [contribute](CONTRIBUTING.md),
-  [changelog](CHANGELOG.md), and [how releases are checked](PROVENANCE.md).
-- [Report a security problem](SECURITY.md).
+- [Use it in your own app](docs/integration.md)
+- [Connect an AI model](docs/agent-adapter.md)
+- [Run it for real](docs/operations.md)
+- [Work on the code](docs/GETTING_STARTED.md)
+- [Report a security problem](SECURITY.md)
+- [All the docs](docs/ARCHITECTURE.md#all-the-docs)
 
-MIT licensed. See [LICENSE](LICENSE) and the
-[licenses of bundled code](THIRD_PARTY_NOTICES.md). Cite it with [CITATION.cff](CITATION.cff).
+MIT licensed. See [LICENSE](LICENSE).
