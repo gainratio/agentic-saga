@@ -1,6 +1,6 @@
 # Getting started for developers
 
-TL;DR: by the end you will have a working checkout, the full Python check passing, the demo running
+By the end you will have a working checkout, the full Python check passing, the demo running
 in your browser, and one small tested change made. It takes about 10 minutes. Every command here
 was run from a fresh clone on an Apple silicon Mac on 2026-10-15; the times are from that run.
 
@@ -70,14 +70,14 @@ It also prints a harmless `WARN ... Temporal Server 1.16.0 or newer` line. Read
 [examples/quickstart/trip.py](../examples/quickstart/trip.py) top to bottom: it is the whole API in
 one file.
 
-The browser demo triages a customer's stuck-order concern (or politely declines non-order prompts)
-and shows each step live on a throwaway Temporal server:
+The browser demo reads a customer's message about a missing order and shows each step live on a
+throwaway Temporal server. A message that isn't about an order gets a polite reply instead:
 
 ```bash
 uv run poe demo                 # opens your browser; add --no-open to skip that
-uv run poe demo not-an-order    # polite decline: 0 workflows started, 0 tool calls
+uv run poe demo not-an-order    # polite reply, nothing started
 uv run poe demo happy-path      # other scenarios: lost-response, compensation-failure
-uv run poe demo-checkout        # classic 4-scenario checkout demo
+uv run poe demo-checkout        # the checkout example
 ```
 
 `uv run poe demo` prints `Live run finished: compensated_verified. Press Ctrl+C to stop the page.`
@@ -92,11 +92,13 @@ after ~11 seconds. Press Ctrl+C to stop it. See
 | `src/agentic_saga/contracts/` | Typed, size-limited values that cross every boundary: tool calls, outcomes, budgets, traces, redaction |
 | `src/agentic_saga/temporal/` | The Workflow (checks each proposal, enforces limits, undoes newest-first), the Activities that call the agent and your tools, client and Worker helpers, the journal |
 | `src/agentic_saga/agents/` | Decision adapters: Pydantic AI through OpenRouter, Jev, OpenRouter Decisions |
+| `src/agentic_saga/triage.py` | Reads a free-form message first and declines it if the job doesn't apply |
 | `src/agentic_saga/manifest.py` | Loads and checks `saga.yaml` |
 | `src/agentic_saga/demo/` | The local replay server and the built web UI it serves (`static/`, generated, see section 6) |
 | `src/agentic_saga/cli/` | The `agentic-saga demo` command |
 | `examples/quickstart/` | `trip.py`: the minimal end-to-end example |
-| `examples/ecommerce/` | The full checkout example: simulated providers, scripted agent, `live.py` (the `poe demo` command), evaluation |
+| `examples/order_concern/` | The customer-support example that `poe demo` runs |
+| `examples/ecommerce/` | The checkout example: simulated providers, scripted agent, `live.py` (the `poe demo-checkout` command), evaluation |
 | `web/flight-recorder/` | The React + Vite replay UI. Source in `src/`, browser tests in `e2e/` |
 | `tests/unit/` | Fast tests, grouped like `src/agentic_saga/` |
 | `tests/integration/` | Cross-module tests: CLI, manifest, examples, the Workflow on Temporal |

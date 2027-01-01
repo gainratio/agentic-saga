@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agentic-saga"
 dynamic = ["version"]
-description = "Turn a customer's messy order concern into a safe multi-step fix on Temporal, with automatic undo if a step fails."
+description = "A Python library for AI agents that do multi-step jobs: if a step fails, the finished steps are undone for you."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "MIT"

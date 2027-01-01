@@ -1,26 +1,42 @@
-# Customer Order-Concern Compensating Saga
+# Customer-support example
 
-This example shows why all four layers of **Agentic Saga** work together on a real support problem:
-a customer writes in saying *"I paid $79 four days ago for `order_8841` and still haven't received it — please rush a replacement or refund me."*
+A customer writes: *"I paid $79 four days ago for `order_8841` and still haven't received it — please rush a replacement or refund me."*
+This example handles that message from start to finish, and undoes its own work when the original
+parcel turns up. It is what `uv run poe demo` runs.
 
-## The 4-Layer Architecture
+Everything outside the library is simulated, and no AI model is called: simple word matching
+reads the message and a fixed script picks the steps.
 
-1. **Agent / LLM Concern Intake (`start_concern_saga`, `ClassifiedConcernTriage`)** — Reads the free-form user prompt. If the prompt is **not** an order processing issue (for example, *"What is the weather in Seattle this weekend?"*), it politely replies that it is not an order processing issue and exits with **zero** Temporal workflows started and **zero** tool calls.
-2. **Constrained Step Decision Engine (`Jev` / `PydanticAI` / `ResolutionAgent`)** — Inside the `agentic_saga.decide` Temporal Activity, sees only the currently eligible forward capabilities (`reserve_replacement` -> `issue_shipping_credit` -> `book_express_courier` -> `verify_original_stopped`) and proposes one step at a time.
-3. **Durable Workflow State (`Temporal` `AgenticSagaWorkflow`)** — Enforces prerequisites and budgets, reconciles lost replies before retrying, verifies proof, runs newest-first compensating transactions (`cancel_express_courier` -> `reverse_shipping_credit` -> `release_replacement`) when `verify_original_stopped` discovers the original parcel was just scanned onto a delivery truck, and pauses in `HUMAN_REQUIRED` when a compensation reply is uncertain.
-4. **Deterministic Paired Tools (`ToolRegistry`)** — Validates strict Pydantic inputs/outputs, derives deterministic idempotency keys, reconciles ambiguous calls, and pairs each forward effect with its exact compensation tool.
+## The four parts
 
-## Run It
+1. **Read the message** (`triage.py`, called through `start_concern_saga`). If the message is not
+   about an order, such as *"What is the weather in Seattle this weekend?"*, the customer gets a
+   polite reply. No job is started and no step runs.
+2. **Pick the next step** (`ResolutionAgent` in `demo.py`). It is offered only the steps allowed at
+   that moment and picks one. The forward steps are `reserve_replacement`, `issue_shipping_credit`,
+   `book_express_courier`, and then `verify_original_stopped`. You can replace this script with an
+   AI model; see the [agent adapter guide](../../docs/agent-adapter.md).
+3. **Run the job** (the library's `AgenticSagaWorkflow`, on Temporal). It checks each choice
+   against the allowed order and the limits. If a reply is lost, it asks the service what happened
+   before trying again. When `verify_original_stopped` finds the original parcel already on a
+   delivery truck, it undoes the finished steps, last one first: `cancel_express_courier`,
+   `reverse_shipping_credit`, `release_replacement`. If it can't confirm an undo, it stops in the
+   `HUMAN_REQUIRED` state and waits for a person.
+4. **Do the work** (the functions in `provider.py`, registered in a `ToolRegistry`). Each step
+   checks its inputs, and each step that changes something is paired with the step that undoes it.
+   Every call carries a fixed request ID, so a repeated call is recognized instead of done twice.
+
+## Run it
 
 ```bash
-# Default: paid-not-delivered concern where the original parcel is already on the truck -> newest-first undo
+# The original parcel is already on the truck, so the finished steps are undone
 uv run poe demo
 
-# Non-order prompt -> polite refusal, zero Temporal workflows started, zero tool calls
+# A message that isn't about an order: a polite reply, and nothing is started
 uv run poe demo not-an-order
 uv run poe demo --prompt "What is the weather in Seattle this weekend?"
 
-# Other saga outcomes
+# The other ways the job can end
 uv run poe demo happy-path
 uv run poe demo lost-response
 uv run poe demo compensation-failure

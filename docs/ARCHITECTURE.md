@@ -1,13 +1,15 @@
 # Architecture
 
-TL;DR: an agent (an AI model or plain code) proposes one allowed step at a time. A Temporal
-Workflow (deterministic code that Temporal records and replays) checks the proposal, runs the step,
-and owns everything that must not be left to a model: retries, undo order, limits, proof that the
-job finished, and when to stop and ask a person.
+In short: an agent (an AI model or plain code) suggests one allowed step at a time. A Temporal
+Workflow, which is code that Temporal records so it can pick up where it left off, checks the
+suggestion and runs the step. The Workflow also decides everything that should not be left to a
+model: when to retry, what to undo and in which order, the limits on a job, whether the job really
+finished, and when to stop and ask a person.
 
-This page holds the technical detail that used to live in the README. For the exact rules see the
-[Temporal safety contract](temporal-safety-contract.md); for running it see
-[operations](operations.md).
+This page is for developers who want the details. For the exact rules see the
+[Temporal safety contract](temporal-safety-contract.md). For running it see
+[operations](operations.md). If you have not seen the demo yet, start with the
+[README](../README.md).
 
 **[Explore the interactive architecture map](architecture/index.html)** (Archify, generated from
 [`architecture/runtime.architecture.json`](architecture/runtime.architecture.json)).
@@ -283,7 +285,8 @@ OpenRouter (a paid AI-model service), using your key. Nothing else is sent.
   a repeated request, private data placed in Temporal history without an encryption codec, and
   your organization's authorization policy. Traces and outcome records are hash-checked but
   unsigned: anyone who can edit a trace file can rewrite it into another valid trace.
-- **Verify a release:** no release is published yet. From a clean checkout of an exact commit,
+- **Verify a release:** v0.1.0 and v0.2.0 are tagged on GitHub as source only, with no built
+  package attached, and nothing is on PyPI. From a clean checkout of an exact commit,
   `uv run poe artifacts` and `uv run poe release-candidate` build one wheel and one source archive,
   check their SHA-256 digests in `SHA256SUMS`, and install and test them; see
   [PROVENANCE.md](../PROVENANCE.md).
@@ -330,13 +333,13 @@ server).
 
 ## Limitations and roadmap
 
-**Shipped:** nothing is in a tagged release yet. On `main` today: the Temporal Workflow and
-Activities, reverse compensation, lost-response reconciliation, verified human recovery, the
-deterministic, Pydantic AI, and Jev decision adapters, `saga.yaml` manifests, the Flight Recorder,
-and the four-scenario ecommerce example. See [CHANGELOG.md](../CHANGELOG.md).
+**Shipped in v0.2.0:** the Temporal Workflow and Activities, reverse compensation, lost-response
+reconciliation, verified human recovery, the deterministic, Pydantic AI, and Jev decision adapters,
+`saga.yaml` manifests, the Flight Recorder, the customer-support example that reads a message
+first, and the four-scenario ecommerce example. See [CHANGELOG.md](../CHANGELOG.md).
 
-**Planned (not shipped):** a first tagged release and PyPI package, which require a fresh
-exact-commit check and an explicit publish decision (see [PROVENANCE.md](../PROVENANCE.md)).
+**Planned (not shipped):** a PyPI package, which requires a fresh exact-commit check and an
+explicit publish decision (see [PROVENANCE.md](../PROVENANCE.md)).
 `TerminalRequirement`, `HumanDecision`, `AuthorizedToolCall`, and
 `ToolDescriptor.policy_constraints` are reserved and not enforced. Signed traces are not
 implemented. Known operational limits are listed in the
