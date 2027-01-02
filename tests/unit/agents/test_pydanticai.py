@@ -466,6 +466,34 @@ async def test_should_reject_high_confidence_credential_in_observation() -> None
 
 
 @pytest.mark.asyncio
+async def test_a_long_order_number_reaches_the_model_and_comes_back() -> None:
+    number = "1234567812345670"
+    shown: list[str] = []
+
+    async def propose(system_context: str, turn_context: str) -> object:
+        del system_context
+        shown.append(turn_context)
+        return {
+            "proposal": {
+                "kind": "tool_call",
+                "tool_name": "inspect",
+                "arguments": {"order_id": number},
+                "rationale": "Inspect this order.",
+            }
+        }
+
+    goal = SagaGoal(goal_id="goal_1", text="Inspect the order.", context={"order_id": number})
+    observation = _observation().model_copy(update={"goal": goal})
+    driver = PydanticAIDriver(_context("inspect"), propose)
+
+    proposal = await driver.next_action(observation, (_descriptor("inspect"),))
+
+    assert number in shown[0]
+    assert isinstance(proposal, ToolCall)
+    assert proposal.arguments == {"order_id": number}
+
+
+@pytest.mark.asyncio
 async def test_should_reject_forged_agent_context_before_calling_model() -> None:
     async def propose(system_context: str, turn_context: str) -> object:
         del system_context, turn_context

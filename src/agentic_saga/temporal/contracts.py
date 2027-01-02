@@ -23,7 +23,7 @@ from agentic_saga.contracts.common import (
     StepInstanceId,
     sha256_json,
 )
-from agentic_saga.contracts.redaction import RedactionPolicy, contains_sensitive_json
+from agentic_saga.contracts.redaction import SECRETS_ONLY, contains_sensitive_json
 from agentic_saga.contracts.runtime import SagaGoal, SagaStatus
 
 type _Name = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)]
@@ -142,8 +142,6 @@ class CompensationActivityRequest(_Contract):
         )
         if self.compensates_operation_id != expected:
             raise ValueError("compensation target does not match its stable identity")
-        if not self.forward_receipt:
-            raise ValueError("compensation requires a forward receipt")
         return self
 
 
@@ -171,7 +169,7 @@ class _ActivityResult(_Contract):
 
 
 class ForwardActivityResult(_ActivityResult):
-    """Public result recorded after a forward Activity attempt."""
+    """Result recorded after a forward Activity attempt."""
 
 
 class ReconciliationActivityRequest(_Contract):
@@ -194,18 +192,11 @@ class ReconciliationActivityRequest(_Contract):
 
 
 class ReconciliationActivityResult(_Contract):
-    """Public evidence returned by a provider reconciliation query."""
+    """What the provider says became of one operation, with its receipt as it came."""
 
     outcome: _ReconciliationOutcome
     receipt: JsonObject | None = None
     reason_code: _Reason | None = None
-
-    @field_validator("receipt")
-    @classmethod
-    def require_public_receipt(cls, value: JsonObject | None) -> JsonObject | None:
-        if value is not None and contains_sensitive_json(value, RedactionPolicy()):
-            raise ValueError("reconciliation receipt must be public and redacted")
-        return value
 
     @classmethod
     def confirmed_effect(cls, receipt: JsonObject) -> Self:
@@ -230,7 +221,7 @@ class ReconciliationActivityResult(_Contract):
 
 
 class CompensationActivityResult(_ActivityResult):
-    """Public result recorded after a compensation Activity attempt."""
+    """Result recorded after a compensation Activity attempt."""
 
 
 class CompensationRecord(_Contract):
@@ -248,7 +239,6 @@ class CompensationRecord(_Contract):
     @model_validator(mode="after")
     def require_record_shape(self) -> Self:
         _require_record_identities(self)
-        _require_record_evidence(self)
         _require_record_resolution(self)
         return self
 
@@ -258,11 +248,6 @@ def _require_record_identities(record: CompensationRecord) -> None:
         raise ValueError("record requires a forward identity")
     if record.compensation_identity.direction is not Direction.COMPENSATION:
         raise ValueError("record requires a compensation identity")
-
-
-def _require_record_evidence(record: CompensationRecord) -> None:
-    if not record.forward_receipt:
-        raise ValueError("record requires a forward receipt")
 
 
 def _require_record_resolution(record: CompensationRecord) -> None:
@@ -291,7 +276,11 @@ class WorkflowEvent(_Contract):
 
 
 class WorkflowState(_Contract):
-    """Represent the queryable durable state owned by the Temporal Workflow."""
+    """Represent the queryable durable state owned by the Temporal Workflow.
+
+    ``events`` hide secrets. ``compensations`` don't: they hold each receipt as the provider gave
+    it, because its undo needs it. To show a run to people, use ``project_run_trace``.
+    """
 
     saga_id: SagaId
     status: SagaStatus
@@ -440,7 +429,7 @@ class AgentDecisionResult(_Contract):
     @model_validator(mode="after")
     def require_public_arguments(self) -> Self:
         if isinstance(self.proposal, ToolCall) and contains_sensitive_json(
-            self.proposal.arguments, RedactionPolicy()
+            self.proposal.arguments, SECRETS_ONLY
         ):
             raise ValueError("agent arguments must be public and redacted")
         return self
@@ -475,18 +464,11 @@ class ToolActivityRequest(_Contract):
 
 
 class ToolActivityResult(_Contract):
-    """One outcome containing only a public, already-redacted receipt."""
+    """The outcome of one step or undo, with its receipt as it came."""
 
     outcome: _ToolOutcome
     receipt: JsonObject | None = None
     reason_code: _Reason | None = None
-
-    @field_validator("receipt")
-    @classmethod
-    def require_public_receipt(cls, value: JsonObject | None) -> JsonObject | None:
-        if value is not None and contains_sensitive_json(value, RedactionPolicy()):
-            raise ValueError("tool receipt must be public and redacted")
-        return value
 
     @classmethod
     def succeeded(cls, receipt: JsonObject) -> Self:
@@ -517,13 +499,6 @@ class HumanCompensationResolution(_Contract):
     based_on_event_seq: int = Field(strict=True, ge=1)
     authorization_reference: _AuthorizationReference
     receipt: JsonObject
-
-    @field_validator("receipt")
-    @classmethod
-    def require_public_receipt(cls, value: JsonObject) -> JsonObject:
-        if contains_sensitive_json(value, RedactionPolicy()):
-            raise ValueError("human receipt must be public and redacted")
-        return value
 
     @model_validator(mode="after")
     def require_receipt(self) -> Self:

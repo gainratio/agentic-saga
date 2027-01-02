@@ -5,7 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from agentic_saga.contracts import redaction
-from agentic_saga.contracts.redaction import RedactionPolicy, contains_sensitive_json, redact_json
+from agentic_saga.contracts.redaction import (
+    SECRETS_ONLY,
+    RedactionPolicy,
+    contains_sensitive_json,
+    redact_json,
+)
 from tests.support.github_tokens import stateless_installation_token
 
 
@@ -158,6 +163,22 @@ def test_should_reject_configurable_redaction_placeholder() -> None:
 @pytest.mark.parametrize("pan", [4242424242424242, "4242-4242-4242-4242"])
 def test_should_redact_numeric_or_string_luhn_pan(pan: int | str) -> None:
     assert redact_json({"public_value": pan}, RedactionPolicy()) == {"public_value": "[REDACTED]"}
+
+
+@pytest.mark.parametrize("number", [1234567812345670, "1234567812345670"])
+def test_a_long_order_number_stays_readable_where_only_secrets_are_hidden(
+    number: int | str,
+) -> None:
+    value = {"order_id": number}
+
+    assert redact_json(value, SECRETS_ONLY) == value
+    assert not contains_sensitive_json(value, SECRETS_ONLY)
+
+
+def test_passwords_and_keys_stay_hidden_where_only_secrets_are_hidden() -> None:
+    value = {"card_number": "1234567812345670", "note": "Bearer reusable-token", "api_key": "k"}
+
+    assert redact_json(value, SECRETS_ONLY) == dict.fromkeys(value, "[REDACTED]")
 
 
 @pytest.mark.parametrize(

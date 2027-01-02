@@ -7,11 +7,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-from agentic_saga.contracts.common import JsonScalar, JsonValue, thaw_json
+from agentic_saga.contracts.common import JsonObject, JsonScalar, JsonValue, thaw_json
 
 type RedactedJson = JsonScalar | list[RedactedJson] | dict[str, RedactedJson]
 
 _JSON_ADAPTER: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
+_JSON_OBJECT: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
 _BEARER = re.compile(r"^\s*bearer\s+\S+", re.IGNORECASE)
 _CARD = re.compile(r"^(?:\d[ -]?){12,18}\d$")
 _HIGH_CONFIDENCE_CREDENTIAL = re.compile(
@@ -100,11 +101,18 @@ class RedactionPolicy(BaseModel):
         "securitycode",
         "authproof",
     )
+    # About one in ten long order numbers passes the check of a card number. Hide both where people
+    # look, but neither on the way to a step, which needs the real number.
+    hide_card_like_numbers: bool = True
 
     @property
     def placeholder(self) -> Literal["[REDACTED]"]:
         """Return the one non-configurable public sentinel."""
         return "[REDACTED]"
+
+
+# For everything on its way to or from the agent and the steps.
+SECRETS_ONLY = RedactionPolicy(hide_card_like_numbers=False)
 
 
 def _normalized(key: str) -> str:
@@ -222,28 +230,21 @@ def _contains_sensitive_mapping(
 
 
 def _redact_scalar(value: JsonScalar, policy: RedactionPolicy) -> JsonScalar:
-    if isinstance(value, str):
-        return _redact_string(value, policy)
-    if _is_integer_card(value):
+    if policy.hide_card_like_numbers and _is_card_number(str(value)):
         return policy.placeholder
-    return value
-
-
-def _is_integer_card(value: JsonScalar) -> bool:
-    return type(value) is int and _is_card_number(str(value))
+    return _redact_string(value, policy) if isinstance(value, str) else value
 
 
 def _redact_string(value: str, policy: RedactionPolicy) -> str:
-    if _is_sensitive_string(value):
+    if _is_credential(value):
         return policy.placeholder
     return _EMBEDDED_CREDENTIAL.sub(policy.placeholder, value)
 
 
-def _is_sensitive_string(value: str) -> bool:
+def _is_credential(value: str) -> bool:
     return (
         _BEARER.match(value) is not None
         or _HIGH_CONFIDENCE_CREDENTIAL.fullmatch(value.strip()) is not None
-        or _is_card_number(value)
     )
 
 
@@ -268,6 +269,11 @@ def redact_json(value: object, policy: RedactionPolicy) -> RedactedJson:
     return _redact(thaw_json(validated), policy)
 
 
+def hide_secrets(value: object) -> JsonObject:
+    """Return a JSON object without its secrets. Refuse one that is too big for a message."""
+    return _JSON_OBJECT.validate_python(redact_json(value, SECRETS_ONLY))
+
+
 def contains_sensitive_json(value: object, policy: RedactionPolicy) -> bool:
     """Return whether strict JSON contains material classified by ``policy``."""
     validated = _JSON_ADAPTER.validate_python(value)
@@ -275,4 +281,10 @@ def contains_sensitive_json(value: object, policy: RedactionPolicy) -> bool:
     return _contains_sensitive(thaw_json(validated), policy, custom)
 
 
-__all__ = ["RedactionPolicy", "contains_sensitive_json", "redact_json"]
+__all__ = [
+    "SECRETS_ONLY",
+    "RedactionPolicy",
+    "contains_sensitive_json",
+    "hide_secrets",
+    "redact_json",
+]

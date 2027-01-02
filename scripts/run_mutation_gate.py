@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 _REDACTION = "agentic_saga.contracts.redaction"
-_OUTCOMES = "agentic_saga.contracts.outcomes"
+_ACTIVITIES = "agentic_saga.temporal.activities"
 _JOURNAL = "agentic_saga.temporal.journal"
 _WORKFLOW = "agentic_saga.temporal.workflow"
 _MINIMUM_SCORE = 0.85
@@ -18,8 +18,9 @@ _MAXIMUM_MUTANTS = 400
 _PATTERNS = (
     f"{_REDACTION}.x__secret_boundary__mutmut_*",
     f"{_REDACTION}.x__is_secret_reference_key__mutmut_*",
-    f"{_OUTCOMES}.x_normalize_effect_outcome__mutmut_*",
-    f"{_OUTCOMES}.x_normalize_reconciliation_outcome__mutmut_*",
+    f"{_ACTIVITIES}.x__undo_command__mutmut_*",
+    f"{_ACTIVITIES}.x__tool_result__mutmut_*",
+    f"{_ACTIVITIES}.x__reconciliation_result__mutmut_*",
     f"{_JOURNAL}.xǁCompensationJournalǁrecord_forward_success__mutmut_*",
     f"{_JOURNAL}.xǁCompensationJournalǁnext_request__mutmut_*",
     f"{_JOURNAL}.xǁCompensationJournalǁrecord_compensation__mutmut_*",

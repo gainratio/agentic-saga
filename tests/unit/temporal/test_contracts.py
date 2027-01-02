@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from agentic_saga.contracts.actions import ToolCall
-from agentic_saga.contracts.common import Direction
+from agentic_saga.contracts.common import Direction, JsonObject
 from agentic_saga.contracts.runtime import SagaGoal, SagaStatus
 from agentic_saga.temporal.contracts import (
     ActivityIdentity,
@@ -124,18 +124,19 @@ def test_forward_request_rejects_kind_and_compensation_mismatch(
         )
 
 
-def test_compensation_contract_requires_forward_receipt() -> None:
+def test_an_undo_can_be_asked_for_with_an_empty_receipt() -> None:
     identity = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.COMPENSATION, 0)
     forward = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.FORWARD, 0)
 
-    with pytest.raises(ValidationError):
-        CompensationActivityRequest(
-            identity=identity,
-            tool_name="release",
-            arguments={},
-            compensates_operation_id=forward.operation_id,
-            forward_receipt={},
-        )
+    request = CompensationActivityRequest(
+        identity=identity,
+        tool_name="release",
+        arguments={},
+        compensates_operation_id=forward.operation_id,
+        forward_receipt={},
+    )
+
+    assert request.forward_receipt == {}
 
 
 def test_result_contracts_fail_closed_on_ambiguous_shapes() -> None:
@@ -196,7 +197,6 @@ def _record_values() -> dict[str, object]:
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"forward_receipt": {}}, "forward receipt"),
         ({"state": "succeeded"}, "succeeded compensation"),
         ({"state": "unresolved"}, "unresolved compensation"),
     ],
@@ -385,12 +385,14 @@ def test_reconciliation_result_rejects_ambiguous_receipt_and_reason(
         ReconciliationActivityResult.model_validate(result)
 
 
-def test_reconciliation_confirmation_requires_public_receipt() -> None:
-    confirmed = ReconciliationActivityResult.confirmed_effect({"charge": "confirmed"})
-
-    assert confirmed.receipt is not None
-    with pytest.raises(ValidationError, match="public and redacted"):
-        ReconciliationActivityResult.confirmed_effect({"api_key": "secret"})
+@pytest.mark.parametrize(
+    "receipt",
+    [{}, {"authorization_id": "AUTH-20931"}, {"charge_id": 1234567812345670}],
+    ids=["empty", "named like a secret", "looks like a card number"],
+)
+def test_a_result_carries_the_receipt_as_the_provider_gave_it(receipt: JsonObject) -> None:
+    assert ToolActivityResult.succeeded(receipt).receipt == receipt
+    assert ReconciliationActivityResult.confirmed_effect(receipt).receipt == receipt
 
 
 def test_workflow_rejects_unknown_and_cyclic_prerequisites() -> None:
@@ -500,6 +502,18 @@ def test_sensitive_agent_arguments_are_rejected_before_dispatch() -> None:
         AgentDecisionResult(proposal=proposal)
 
 
+def test_the_agent_may_write_an_order_number_that_looks_like_a_card_number() -> None:
+    proposal = ToolCall(
+        proposal_id="proposal_12345678",
+        tool_name="charge",
+        arguments={"order_id": "1234567812345670"},
+        based_on_saga_seq=1,
+        rationale="Charge this order.",
+    )
+
+    assert AgentDecisionResult(proposal=proposal).proposal == proposal
+
+
 def test_tool_activity_request_requires_exactly_one_request() -> None:
     forward = ForwardActivityRequest(
         identity=ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.FORWARD, 0),
@@ -531,11 +545,6 @@ def test_constructed_absent_tool_request_denies_identity_and_tool_access() -> No
         absent.tool_name()
 
 
-def test_tool_activity_result_rejects_private_receipt() -> None:
-    with pytest.raises(ValidationError, match="public and redacted"):
-        ToolActivityResult.succeeded({"api_key": "must_not_persist"})
-
-
 @pytest.mark.parametrize(
     "result",
     [
@@ -558,7 +567,7 @@ def test_tool_activity_result_rejects_ambiguous_success_and_failure_shapes(
         ToolActivityResult.model_validate(result)
 
 
-def test_human_resolution_requires_opaque_authorization_and_public_receipt() -> None:
+def test_human_resolution_requires_opaque_authorization_and_keeps_the_receipt() -> None:
     values = {
         "operation_id": "op_" + "1" * 64,
         "based_on_event_seq": 3,
@@ -569,9 +578,8 @@ def test_human_resolution_requires_opaque_authorization_and_public_receipt() -> 
     with pytest.raises(ValidationError):
         HumanCompensationResolution.model_validate(values)
     values["authorization_reference"] = "authz_1234567890abcdef"
-    values["receipt"] = {"api_key": "must_not_persist"}
-    with pytest.raises(ValidationError, match="public and redacted"):
-        HumanCompensationResolution.model_validate(values)
+    values["receipt"] = {"authorization_id": "AUTH-20931"}
+    assert HumanCompensationResolution.model_validate(values).receipt == values["receipt"]
 
 
 def test_human_resolution_requires_a_non_empty_receipt() -> None:

@@ -5,8 +5,9 @@ from typing import cast
 
 import pytest
 
-from agentic_saga.contracts.common import Direction, JsonObject
+from agentic_saga.contracts.common import Direction, JsonObject, sha256_json
 from agentic_saga.contracts.runtime import SagaStatus
+from agentic_saga.contracts.trace import RunTrace
 from agentic_saga.temporal.contracts import ActivityIdentity, WorkflowEvent, WorkflowState
 from agentic_saga.temporal.trace import project_run_trace
 
@@ -144,6 +145,58 @@ def test_projector_redacts_sensitive_workflow_details() -> None:
 
     assert trace.events[-1].rationale["authorization_id"] == "[REDACTED]"
     assert "synthetic-secret" not in trace.model_dump_json()
+
+
+def _running_state(steps: int) -> WorkflowState:
+    def step(seq: int) -> WorkflowEvent:
+        details: dict[str, object] = {
+            "arguments": {"order_id": f"order_{seq}", "currency": "usd"},
+            "outcome": "succeeded",
+            "public_receipt": {"charge_id": f"charge_{seq}", "amount": 4900},
+            "tool_name": "charge",
+        }
+        return _event(seq, "forward_result", details, SagaStatus.RUNNING, SagaStatus.RUNNING)
+
+    started = _event(1, "started", {}, SagaStatus.RUNNING, SagaStatus.RUNNING)
+    return WorkflowState(
+        saga_id=_SAGA_ID,
+        status=SagaStatus.RUNNING,
+        events=(started, *(step(seq) for seq in range(2, steps + 2))),
+        compensations=(),
+    )
+
+
+def test_a_long_job_has_a_recording_too() -> None:
+    trace = project_run_trace(_running_state(400), definition_version="checkout-v1")
+
+    assert len(trace.events) == 401
+    assert RunTrace.model_validate_json(trace.model_dump_json()) == trace
+
+
+def test_a_short_job_keeps_the_hash_it_always_had() -> None:
+    state = _running_state(1)
+
+    trace = project_run_trace(state, definition_version="checkout-v1")
+
+    assert trace.final_projection_hash == sha256_json(state.model_dump(mode="json"))
+
+
+def test_projector_hides_what_looks_like_a_card_number() -> None:
+    number = "1234567812345670"
+    details: dict[str, object] = {
+        "arguments": {"order_id": number},
+        "outcome": "succeeded",
+        "public_receipt": {"charge_id": number},
+    }
+
+    trace = project_run_trace(
+        _compensated_state("forward_result", details), definition_version="checkout-v1"
+    )
+
+    event = trace.events[1]
+    assert event.redacted_input == {"order_id": "[REDACTED]"}
+    assert event.receipt == {"charge_id": "[REDACTED]"}
+    assert number not in trace.model_dump_json()
 
 
 @pytest.mark.parametrize("event_kind", ["forward_result", "compensation_result"])
