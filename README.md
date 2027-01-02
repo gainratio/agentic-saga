@@ -1,27 +1,24 @@
 # Agentic Saga
 
-A Python library for AI agents that do multi-step jobs: if a step fails, the finished steps are undone for you.
+A Python library that undoes an AI agent's finished steps when a later step fails. You write the undo for each step.
 
-**[Watch the video](https://open-source.gainratio.com/agentic-saga/)** · **[Use it in your code](docs/integration.md)** · **[How it works](docs/ARCHITECTURE.md)**
+**[Use it in your own app](docs/integration.md)** · **[How it works](docs/ARCHITECTURE.md)**
 
 A customer tells your AI agent that their order never came. The agent sets a replacement aside,
 gives them a $15 credit, and books a courier. Then the missing parcel turns up on a delivery
 truck. Now all three have to be taken back, or the shop ships twice and pays a credit it doesn't
 owe.
 
-Agentic Saga does that for you. You write the code for each step and name the step that undoes it.
-The AI suggests the next step, and it can only pick from the steps your code allows. If something
-goes wrong halfway, the finished steps are undone, last one first. This is known as the saga
-pattern. If an undo can't be confirmed, the job stops and waits for a person.
+Agentic Saga takes them back for you, last one first. This is known as the saga pattern. The AI
+suggests each step, but it can only pick from the steps your code allows.
+[Temporal](https://temporal.io), an open-source workflow engine, writes down every finished step, so
+a crash doesn't lose track of what to undo.
 
-[Temporal](https://temporal.io), an open-source workflow engine, saves the progress, so a crash
-doesn't lose track of what was done.
-
-![The demo page. Three steps turn to Done: the replacement, the $15 credit, and the courier. The depot finds the first parcel on a truck. Then all three are undone, last one first.](docs/assets/live-demo.gif)
+![The demo page: three steps are done, then the first parcel is found, and all three are undone.](docs/assets/live-demo.gif)
 
 ## Try it
 
-You need [uv](https://docs.astral.sh/uv/) and git. No account and no API key.
+You need [uv](https://docs.astral.sh/uv/) and git, but no account or API key.
 
 ```bash
 git clone https://github.com/gainratio/agentic-saga.git
@@ -29,8 +26,8 @@ cd agentic-saga
 uv run poe demo
 ```
 
-Your browser opens and plays the story, one step at a time. The terminal ends like this, where
-"compensation" means undoing a step:
+Your browser opens and plays the story. The terminal ends like this, where "compensation" means
+undoing a step:
 
 ```text
   11 compensation_outcome_recorded cancel_express_courier -> compensating
@@ -40,12 +37,14 @@ Your browser opens and plays the story, one step at a time. The terminal ends li
 Live run finished: compensated_verified. Press Ctrl+C to stop the page.
 ```
 
-The shop, courier, and billing are fake, and a fixed script stands in for the AI. Temporal, the
-rules, and the undo steps are real. You can
-[try other endings](examples/order_concern/README.md#run-it), such as a lost reply.
+The shop, courier, and billing are fake, and a script stands in for the AI. Temporal, the rules, and
+the undo are real. You can also
+[try another ending](examples/order_concern/README.md#run-it), such as a lost reply.
 
-In your own code, you list the steps and what undoes each one. This is from a
-[small program that books a trip](examples/quickstart/trip.py):
+## Use it in your own code
+
+You list the steps and what undoes each one. This is from
+[a small program that books a trip](examples/quickstart/trip.py):
 
 ```python
 WORKFLOW_TOOLS = (
@@ -63,36 +62,45 @@ WORKFLOW_TOOLS = (
 ```
 
 The last step checks that the trip is really booked. If it isn't, the hotel is cancelled, then the
-flight. [This guide](docs/integration.md) shows how to connect your own services.
+flight.
+
+If a step's reply gets lost, the same request is sent once more, with the same ID. If that fails
+too, the library asks the service what happened. So your payment service must recognize a repeated
+ID, or a customer can be charged twice. [This guide](docs/integration.md) shows how to connect your
+own services.
 
 ## When to use it
 
-Use it when an AI agent changes things in more than one place, such as stock, payments, and
-bookings, and a half-finished job would cost you money.
+Use it when an AI agent changes things in several places, such as stock and payments, and a
+half-finished job would cost you money.
 
 You don't need it if:
 
 - **All the changes go to one database.** Use a database transaction.
-- **The steps are always the same, in the same order.** Temporal on its own is enough.
-- **The agent only reads things or writes drafts.** There is nothing to undo.
+- **The steps are always the same.** Temporal alone is enough.
+- **The agent only reads.** There is nothing to undo.
 
 ## What it does not do
 
-- It can't make another service safe to call twice. Your payment or stock service has to recognize
-  a repeated request.
-- It can't take back something like a sent email. Send it after the job is done.
-- It can't run slow steps. Each one has 30 seconds.
-- It can't tell you whether your AI model chooses well.
-- For real use, you need a Temporal server: your own or Temporal Cloud.
-- What goes in and out of each step is stored in Temporal, so
-  [turn on encryption](SECURITY.md) for private data.
-- If you connect an AI model, it is sent the goal, the current facts, the allowed steps, and any
-  customer message you have it read.
+- It can't take back something like a sent email. Send that after the job.
+- It can't run a step longer than 30 seconds.
+- For real use, you need your own Temporal server or Temporal Cloud.
+- Temporal stores what goes in and out of each step, so [turn on encryption](SECURITY.md) for
+  private data.
+- An AI model you connect sees the goal, what earlier steps sent and got back, and any message you
+  have it read.
 - It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not PyPI.
+
+Two limits in 0.2.0:
+
+- A crash, a deploy, or one failed call to the AI while it picks a step ends the job, and the
+  finished steps are undone.
+- If it can't find out whether a step worked, it undoes the others and closes the job. Check that
+  step yourself. Only an undo it can't confirm waits for a person.
 
 ## Learn more
 
-- [Use it in your own app](docs/integration.md)
+- [How it works](docs/ARCHITECTURE.md)
 - [Connect an AI model](docs/agent-adapter.md)
 - [Run it for real](docs/operations.md)
 - [Work on the code](docs/GETTING_STARTED.md)

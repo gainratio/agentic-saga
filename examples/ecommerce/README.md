@@ -1,12 +1,8 @@
-# Ecommerce Agentic Saga
+# Checkout example
 
-## TL;DR
-
-A Saga completes a business transaction across several systems without pretending they share one
-database transaction. Each successful external change records how to reverse it. If a later step
-fails, the Saga compensates the completed changes in reverse order.
-
-This example checks out one order:
+This example checks out one order. Stock, payment, and delivery are three separate systems, so no
+database transaction can cover them all. If a later step fails, the finished ones are undone, last
+one first:
 
 ```text
 reserve stock → charge payment → schedule delivery → verify the order
@@ -14,9 +10,9 @@ reserve stock → charge payment → schedule delivery → verify the order
  release stock ← refund payment ← cancel delivery
 ```
 
-The agent chooses the next forward tool from the goal and current public evidence. Temporal owns
-the durable loop. The Workflow—not the prompt—enforces prerequisites, call budgets, fresh terminal
-proof, stable operation identities, retries, reconciliation, and compensation order.
+The agent picks the next step. Everything else is decided by the Temporal Workflow, which is ordinary
+code: which steps are allowed and how many, the final check, when a step is sent again, how a lost
+reply is looked up, and the order of the undo.
 
 ## Run it
 
@@ -50,7 +46,7 @@ uv run python -m examples.ecommerce.run all --open
 ```
 
 The commands execute real Temporal Workflows using a deterministic `CheckoutAgent` and simulated
-providers. They do not use JEV or call a model. With `--open`, execution finishes before the browser
+providers. They do not call an AI model. With `--open`, execution finishes before the browser
 opens; only the read-only recorder server remains active until Ctrl+C.
 
 The example CLI is intentionally local-only and connects to `localhost:7233` by default. An
@@ -62,7 +58,8 @@ uv run python -m examples.ecommerce.run happy-path \
 ```
 
 For Temporal Cloud or another remote service, use the library's typed `TemporalCloudConfig` and
-`connect_cloud_client` helpers shown in the root quickstart; the local connector refuses plaintext
+`connect_cloud_client` helpers shown in
+[the guide](../../docs/integration.md#3-run-temporal-for-real); the local connector refuses plaintext
 remote targets.
 
 The automated acceptance tests need no separately installed server. Temporal's time-skipping test

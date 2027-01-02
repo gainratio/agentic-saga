@@ -1,14 +1,14 @@
 # Security policy
 
-TL;DR: Agentic Saga keeps orchestration deterministic, but Temporal records Workflow and Activity
-payloads durably. The default contracts are for public-safe data. Never put credentials or private
-customer data into them. A production system that must carry private payloads needs client-side
-payload encryption backed by its KMS, tightly scoped Temporal Namespace access, and application
-authentication for every human action.
+In short: Temporal keeps a copy of everything that goes into a step and everything that comes out,
+and anyone who can open your Temporal namespace can read it. So never put passwords, keys, or private
+customer data in there as they are. If a job needs private data, encrypt it before it reaches
+Temporal, with keys from your own key management service (KMS), and limit who can open the namespace.
+When a person has to decide something, your app must check who they are first.
 
 ## Supported version
 
-Security support covers the `0.1.x` line.
+Security support covers the newest version, `0.2.x`.
 
 ## Report a vulnerability
 
@@ -88,18 +88,22 @@ enforce provider spend. Configure provider-side budget and rate limits before a 
 
 ## Activity delivery and external effects
 
-Temporal may retry an Activity after the provider completed an effect but its response was lost.
-Every side-effecting tool needs a stable idempotency key, a typed receipt, reconciliation for an
-unknown outcome, bounded timeouts/retries, and retryable versus non-retryable failure classes.
+Temporal may retry an Activity after the provider completed an effect but its response was lost. In
+version 0.2.0 every failed step is sent once more with the same operation ID, before the library asks
+the provider what happened. So every provider must recognize a repeated operation ID. One that
+doesn't can charge or refund twice.
 
-Do not blindly retry or compensate an unknown effect. Reconcile first. If the provider cannot prove
-what happened, pause and require an authenticated human decision.
+Every side-effecting tool needs that stable ID as its idempotency key, a typed receipt, a
+reconciliation that gives the provider's own answer, and its own timeout under 30 seconds. Do not
+report "no effect" unless you are sure. The
+[integration guide](docs/integration.md#when-something-goes-wrong) lists what happens in each case.
 
 ## Human actions
 
 A Workflow Query is read-only. A human decision enters through a typed, validated Workflow Update.
 The surrounding application must authenticate the person, authorize access to that Saga, bind the
-decision to the current event sequence and operation, and reject stale or replayed decisions.
+decision to the current event sequence and operation, and reject stale or replayed decisions. Send
+one decision at a time: in version 0.2.0, two that arrive at the same moment jam the job.
 Temporal messaging is not the application's identity provider.
 
 ## Workflow safety

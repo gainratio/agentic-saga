@@ -1,21 +1,23 @@
-# Saga context manifest
+# Describe the job in `saga.yaml`
 
-## TL;DR
+`saga.yaml` is a file that describes the job for an AI model: the goal, the names of the steps it may
+use, advice on staying safe, how many turns to plan for, and a few short examples. Put nothing private
+in there.
 
-`saga.yaml` is a public context template for the agent. It describes the goal, registered
-capability names, safety guidance, decision budgets, named checks, and short example paths.
-The named checks are declared labels for the agent's context; the runtime does not evaluate them
-(see [What `checks` does and does not do](#what-checks-does-and-does-not-do)).
+**How much of it the model sees depends on how you connect the model.** A model connected through
+Pydantic AI gets the whole file on every turn. Jev doesn't. Jev sees the goal you set on the job
+(`SagaGoal`), what earlier steps sent and got back, the steps allowed now, and the choices your app
+lists. So if you use Jev, write your advice into the `criteria` of each choice. Either way, the file
+must name every step the model may be offered, and it limits how long the model may take to answer.
 
-It is deliberately **not** a workflow language. It has no transitions, conditions, embedded code,
-provider credentials, or executable tool definitions. Temporal owns durable execution; the
-application registers typed tools; the agent chooses one currently eligible forward action.
+The file can't start a step, set the order, or undo anything. Your code and the Temporal Workflow do
+that. The `checks` in it are only names, and nothing runs them (see
+[What `checks` does and does not do](#what-checks-does-and-does-not-do)).
 
-## Why keep context in a file?
+## Why keep this in a file?
 
-Agents make better decisions when the objective, vocabulary, constraints, and examples are
-explicit. Keeping that public context in a small YAML file lets domain experts review it without
-turning prose into transaction authority.
+A model picks better steps when the goal, the rules, and a few examples are spelled out. In a small
+YAML file, the people who know the business can read and correct them without touching the code.
 
 The split is intentional:
 
@@ -23,7 +25,8 @@ The split is intentional:
 | --- | --- |
 | Objective, guidance, examples | `saga.yaml` |
 | Tool schemas and provider adapters | application code |
-| Eligibility, prerequisites, budgets, proof, compensation | deterministic Temporal Workflow |
+| Eligibility, prerequisites, proof, compensation | deterministic Temporal Workflow |
+| The job's limits on turns and tool calls | `SagaWorkflowInput` |
 | Durable history, retries, recovery, timers | Temporal Service |
 | One next forward choice | agent adapter |
 
@@ -88,8 +91,8 @@ compensation when recovery is required.
 
 `checks` lists **declared labels**, not executable checks. Loading validates only that every
 name is unique, sorted, and present in the `policy_checks` / `invariant_checks` inventories you
-pass to `load_saga_context`; the labels then appear in `context.agent_context` so the agent can
-read what the application intends to hold. Nothing in the runtime evaluates `policy`,
+pass to `load_saga_context`; the labels then appear in `context.agent_context`, where a model
+connected through Pydantic AI can read them. Nothing in the runtime evaluates `policy`,
 `success`, `compensation`, or `clean_abort`, and no trace or receipt records a result for them.
 
 The gates the Workflow **does** enforce are configured on each `WorkflowTool` and in the
@@ -101,7 +104,8 @@ Workflow itself:
 | Proof freshness | Workflow | Any later effect clears recorded proof; the proof read must run again |
 | `required_for_success` | `WorkflowTool` | The tool must have succeeded before success can be finished |
 | `prerequisites` | `WorkflowTool` | A tool is advertised only after its prerequisite tools succeeded |
-| `max_calls` and `budgets.tool_call_limit` | `WorkflowTool`, `saga.yaml` | Per-tool and global call limits |
+| `max_calls` | `WorkflowTool` | How often one tool may be called |
+| `max_agent_turns` and `max_tool_calls` | `SagaWorkflowInput` | Turn and call limits for the whole job |
 | Finish gate | Workflow | `finish_saga(succeeded_verified)` is offered only when all of the above hold |
 
 A failed or missing proof starts reverse compensation. When the last journaled compensation
@@ -171,14 +175,22 @@ outcome safe, or self-authorize a human resolution. Those are deterministic resp
 
 All four manifest budgets are positive and bounded:
 
-- `turn_limit`: maximum agent decisions;
-- `tool_call_limit`: maximum business-tool calls across the Saga;
-- `elapsed_ms_limit`: planning-time allocation passed to adapters; and
-- `token_limit`: output-token allocation passed to adapters.
+- `turn_limit`: the agent decisions you plan for;
+- `tool_call_limit`: the business-tool calls you plan for across the Saga;
+- `elapsed_ms_limit`: divided by `turn_limit`, the longest the model may take for one turn; and
+- `token_limit`: divided by `turn_limit`, the most output tokens a model connected through Pydantic AI
+  may use in one turn.
 
-The Workflow independently enforces `max_agent_turns`, the global tool-call ceiling, per-tool call
-limits, and prerequisites. Provider account spend limits and end-to-end Workflow timeouts remain
-application and infrastructure responsibilities.
+These numbers are shown to the agent. They don't stop a job in version 0.2.0. The Workflow enforces
+only the limits on `SagaWorkflowInput`, so copy yours over, as both examples do:
+
+```python
+max_agent_turns=context.budget.turn_limit,
+max_tool_calls=context.budget.tool_call_limit,
+```
+
+Provider account spend limits and end-to-end Workflow timeouts remain application and infrastructure
+responsibilities.
 
 ## Fail-closed loading
 
@@ -196,5 +208,5 @@ in depth, not a general personal-data detector.
 ## Deliberate non-features
 
 There is no condition language, transition graph, embedded Python, provider configuration, secret
-store, fixed step order, or tool schema DSL. Add a capability by registering another typed Lego;
-add context by editing the public template; keep transaction authority in deterministic code.
+store, fixed step order, or tool schema DSL. Add a capability by registering another typed tool; add
+context by editing the public template; keep transaction authority in deterministic code.

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agentic-saga"
 dynamic = ["version"]
-description = "A Python library for AI agents that do multi-step jobs: if a step fails, the finished steps are undone for you."
+description = "A Python library that undoes an AI agent's finished steps when a later step fails. You write the undo for each step."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "MIT"
@@ -102,7 +102,6 @@ include = [
   "/PROVENANCE.md",
   "/docs/ARCHITECTURE.md",
   "/docs/GETTING_STARTED.md",
-  "/docs/NORTHSTAR-REVIEW.md",
   "/docs/adr",
   "/docs/agent-adapter.md",
   "/docs/assets",

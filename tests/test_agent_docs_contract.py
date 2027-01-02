@@ -20,7 +20,7 @@ from agentic_saga.agents import ChoiceAgentDriver
 from agentic_saga.temporal import TemporalActivities
 
 ROOT = Path(__file__).parents[1]
-DOCS = ("README.md", "docs/agent-adapter.md")
+DOCS = ("docs/integration.md", "docs/agent-adapter.md")
 _DEFAULT_BUILDER = "build_openrouter_decisions_driver("
 _OWNED_PACKAGES = ("agentic_saga", "examples")
 
@@ -78,11 +78,12 @@ def test_should_build_default_jev_driver_when_the_documented_example_runs(
     assert isinstance(namespace["activities"], TemporalActivities)
 
 
-def test_should_name_jev_via_openrouter_as_default_when_readme_explains_engines() -> None:
+def test_should_name_jev_via_openrouter_as_default_when_the_guide_explains_engines() -> None:
     # Given
-    readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+    guide = " ".join((ROOT / "docs/agent-adapter.md").read_text(encoding="utf-8").split())
     # Then
-    assert "build_openrouter_decisions_driver" in readme
-    assert "OPENROUTER_API_KEY" in readme
-    assert "agentic_saga.decide" in readme
-    assert "build_jev_driver" in readme
+    assert "The default is **Jev through OpenRouter**" in guide
+    assert "build_openrouter_decisions_driver" in guide
+    assert "OPENROUTER_API_KEY" in guide
+    assert "agentic_saga.decide" in guide
+    assert "build_jev_driver" in guide

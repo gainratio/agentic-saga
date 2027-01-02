@@ -1,33 +1,40 @@
-# Agent decision adapters
+# Connect an AI model
 
-## TL;DR
+This guide shows how to let an AI model pick the next step of a job. The model picks one step from
+those your code allows at that moment. The Temporal workflow runs the step. The workflow also handles
+a lost reply, the undo, the final check, and the hand-off to a person, and the model has no say in
+any of that. It can say that the job is finished only after the final check has passed.
 
-The default decision engine is **Jev through OpenRouter**. It uses the same `OPENROUTER_API_KEY`
-as the Pydantic AI planner, so one key covers both. Calling Jev directly from TypeSafe
-(`TYPESAFE_API_KEY`) is the alternative. Whichever you pick, the agent only chooses one step that
-is allowed right now. The Temporal workflow runs that step and owns retries, lost-response checks,
-undo (compensation), final proof, and the hand-off to a person.
+There are three ways to connect one. The default is **Jev through OpenRouter**. Jev is a model from
+TypeSafe that picks one answer from a list and says how sure it is.
 
-The model never receives compensation or human-escalation controls. It sees `finish_saga` only
-after the workflow has fresh proof for `succeeded_verified`.
+| Way | Key it needs | What the model does |
+| --- | --- | --- |
+| [Jev through OpenRouter](#default-jev-through-openrouter) | `OPENROUTER_API_KEY` | Picks one of the complete next steps that your app lists |
+| [Jev directly from TypeSafe](#alternative-jev-direct-from-typesafe) | `TYPESAFE_API_KEY` | The same |
+| [Another model, through Pydantic AI and OpenRouter](#pydantic-ai-planner-with-openrouter) | `OPENROUTER_API_KEY` | Picks a step and fills in its inputs itself |
 
-**Proof is required by default.** A manifest with no `proof_for_success` tool cannot reach
-`succeeded_verified`; the workflow stops with `terminal_proof_missing`. A manifest that genuinely
-cannot prove success opts out explicitly with `require_terminal_proof: false`, and the `started`
-event records `terminal_proof_required: false` so the choice is visible in the trace.
+**A job has to prove that it worked.** If no step is marked `proof_for_success`, the job can't end as
+`succeeded_verified`, and its finished steps are undone. If you really can't check the result, set
+`require_terminal_proof=False` on `SagaWorkflowInput`. The `started` event in the trace then says
+`terminal_proof_required: false`, so anyone can see that choice. `saga.yaml` has a field with the same
+name, but in 0.2.0 it changes nothing by itself: pass the value on yourself.
+
+**One failed call to the model ends the job in 0.2.0.** So does a crash or a deploy while the model is
+choosing. The model is not asked again, and the finished steps are undone.
+[When something goes wrong](integration.md#when-something-goes-wrong) lists every case.
 
 ```mermaid
 flowchart TD
-    O["bounded public observation + eligible business schemas"] --> M["Jev via OpenRouter (default) / Jev direct / Pydantic AI"]
-    M --> P["typed, sequence-bound proposal"]
-    P --> W["deterministic Temporal workflow -> Activity -> provider"]
-    W --> R["reconciled evidence, compensation, or verified finish"]
+    O["The goal, what earlier steps sent and got back,<br/>and the steps allowed now"] --> M["The model picks one step"]
+    M --> W["The Temporal workflow checks the pick<br/>and runs the step"]
+    W -->|"next turn"| O
+    W --> R["Done and checked, or undone"]
 ```
 
-This split is deliberate. A model-quality evaluation measures whether the model selected the right
-advertised tool with the right public arguments. Temporal integration tests separately prove
-transaction correctness. A successful tool call is not evidence that a payment or rollback was
-correctly executed.
+So there are two things to test, and they are tested separately. One is whether the model picks the
+right step with the right inputs. The other is whether the steps and their undos are carried out
+correctly. A good pick says nothing about whether a payment or a refund really went through.
 
 ## Where Jev fits
 
@@ -36,14 +43,16 @@ Three pieces, three jobs:
 - **The saga** is the job itself: a list of steps, where every step that changes something has an
   undo step. A checkout is reserve stock, then charge the card, then create the order. The undo
   steps are cancel the order, refund the card, release the stock.
-- **Temporal** is the record keeper. It runs the saga as a durable state machine: every step and
-  its result is written to history, so a crash picks up where it stopped instead of charging twice.
+- **Temporal** is the record keeper. Every step and its result is written to its history, so a crash
+  doesn't lose track of what was done or what has to be undone.
 - **Jev** is the decision engine. On each turn your app builds a short list of complete, allowed
   next steps (for example "charge the card for order 123"), and Jev picks one of them and says how
-  sure it is. It cannot invent a step or change its arguments.
+  sure it is. It cannot invent a step or change its arguments. It sees the goal, what earlier steps
+  sent and got back, and your list. It does not get the advice in `saga.yaml`, so write what it should
+  know into the `criteria` of each choice.
 
 Jev does not decide how to undo. If the job cannot be proven done, the workflow undoes the finished
-steps newest-first on its own, and asks a person only when an undo cannot be proven.
+steps newest-first on its own, and waits for a person only when an undo cannot be confirmed.
 
 Jev runs inside the `agentic_saga.decide` Temporal Activity, never inside the workflow code.
 Temporal records the Activity's answer in history. When the workflow replays after a crash or a
@@ -145,9 +154,9 @@ The direct route pins `jev-1.13.0` on `https://api.typesafe.ai` (override the ve
 
 Both routes reject unknown or duplicate choices, malformed probabilities, non-finite confidence,
 low-confidence selections, private payloads, and stale proposals. A single legal candidate is
-selected locally without a paid request. Provider SDK retries are zero because Temporal owns retry
-policy. Both classify provider failures the same way (429 is rate limited, other 4xx is rejected,
-5xx is a server error, timeouts are transport failures).
+selected locally without a paid request. Neither route retries a failed request, and in 0.2.0 the
+workflow doesn't either. Both classify provider failures the same way (429 is rate limited, other
+4xx is rejected, 5xx is a server error, timeouts are transport failures).
 
 Install only the chosen transport and run its offline tests:
 
@@ -195,10 +204,12 @@ The native provider-visible surface is:
 - `finish_saga(target_status="succeeded_verified", rationale=...)` only when fresh terminal proof
   exists.
 
-There is no native `begin_compensation` or `escalate_to_human` tool. An ordinary failed proof
-triggers workflow-owned compensation. An unknown effect is reconciled before any later choice.
-Unresolved reconciliation or compensation moves the workflow to `HUMAN_REQUIRED`; a validated
-Workflow Update resumes it only after a verification Activity accepts public authorization.
+There is no native `begin_compensation` or `escalate_to_human` tool. If the final check fails, the
+workflow undoes the finished steps by itself. If a step's result is unknown, the workflow settles
+that before the model chooses again. An undo that can't be confirmed stops the workflow at
+`HUMAN_REQUIRED`, and a validated Workflow Update resumes it once a verification Activity accepts the
+person's authorization. A forward step whose result stays unknown also ends at `HUMAN_REQUIRED`, but
+in 0.2.0 that job is closed and can't be resumed.
 
 Pydantic AI receives deferred schemas, never registered Python business callables. A native
 `charge_payment(...)` response therefore cannot charge anything. The adapter accepts exactly one
@@ -206,9 +217,9 @@ deferred call, supplies host-owned proposal identity and current sequence, and r
 proposal to Temporal for deterministic revalidation.
 
 The adapter constructs a bare Pydantic AI `Agent` with no built-in tools, filesystem, subagents,
-planning, or memory; the only capability is a required tool call. Temperature is zero. One validation correction is allowed,
-with at most two provider requests per durable agent turn. Provider SDK retries are zero because
-Temporal owns retry policy.
+planning, or memory; the only capability is a required tool call. Temperature is zero. If the model's
+answer doesn't fit the schema, it may correct it once, so there are at most two provider requests per
+agent turn. A request that fails is not retried, and in 0.2.0 that ends the job.
 
 The default model is pinned to `openai/gpt-oss-120b`. A moving OpenRouter route such as
 `openrouter/auto`, `openrouter/free`, or a `latest` alias is rejected.
@@ -252,7 +263,7 @@ The Temporal workflow alone may:
 
 - accept or reject stale and ineligible proposals;
 - assign stable provider idempotency identity;
-- execute and retry Activities;
+- run each step, and send a failed one once more;
 - reconcile an unknown effect before continuing;
 - record compensation obligations and unwind them in reverse order;
 - enter `HUMAN_REQUIRED` and verify an authorization-bound resolution;
@@ -266,5 +277,7 @@ The Temporal workflow alone may:
   durable idempotency and authoritative reconciliation.
 - Compensation is a business action, not database rollback. It can fail and require a verified
   operator decision.
+- What 0.2.0 does in each failure case is in
+  [When something goes wrong](integration.md#when-something-goes-wrong).
 - Model/provider identity is configured identity unless the provider response exposes a separately
   authenticated returned identity.

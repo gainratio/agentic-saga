@@ -39,7 +39,7 @@ The measurement report proves these shipped surfaces:
 - core, frontend, and release-script branch coverage;
 - Python complexity and source plus packaged-wheel browser gates;
 - Temporal as the runtime dependency and absence of the retired runtime packages;
-- typed public API imports and Temporal integration Legos;
+- typed public API imports and the functions that connect your app to Temporal;
 - Temporal tests as part of the exact quality gate;
 - wheel build/install; and
 - packaged Flight Recorder startup.
@@ -61,7 +61,7 @@ clean exact commit passes every local and hosted gate.
 ## Repository controls
 
 `.github/workflows/dagger.yml` and `.github/workflows/dagger-security.yml` are narrow entry points
-to the pinned Dagger graph. Dagger is the canonical CI Lego: it composes shared supply-chain and
+to the pinned Dagger graph. Dagger runs all of CI: it combines shared supply-chain and
 Python-package controls with repository-specific Temporal, frontend, recorder, and release checks.
 Checkout credentials remain disabled for untrusted build work.
 

@@ -1,12 +1,14 @@
-# Operations and release contract
+# Run Agentic Saga for real
 
-TL;DR: Temporal is the only durability engine. Run Workers against Temporal Cloud or a
-production-ready self-hosted Temporal Service. Keep Workflow code deterministic, make every
-side-effecting Activity idempotent and reconcilable, compensate confirmed effects automatically in
-reverse order, and ask a human only when automation cannot establish a safe outcome.
+In short: for real use you need a real Temporal service, either Temporal Cloud or one you run
+yourself. You also run the workers, the processes that carry out the steps. Make every step safe to
+send twice, and give it a way to look up whether it happened. Finished steps are undone
+automatically, last one first. A job waits for a person only when an undo can't be confirmed.
 
-This is the operator contract for v0.2. It separates behavior supplied by Agentic Saga from
-durability supplied by Temporal.
+This page is for the people who keep it running. It says what Agentic Saga takes care of, what
+Temporal takes care of, and what is left to you. What v0.2.0 does in each failure case, and what it
+can't do yet, is in [When something goes wrong](integration.md#when-something-goes-wrong). Read that
+before you go live.
 
 ## Runtime modes
 
@@ -56,20 +58,21 @@ a current, typed, eligible proposal.
 ## Effect-delivery contract
 
 Activities execute at least once. A timeout can occur after the provider accepted an operation but
-before the Worker recorded the response. Temporal durability cannot make a payment, reservation,
-booking, or email exactly once.
+before the Worker recorded the response. When that happens, v0.2.0 sends the same request once more
+with the same operation ID. Temporal durability cannot make a payment, reservation, booking, or email
+exactly once.
 
 Every side-effecting adapter must provide:
 
 1. a stable idempotency key for the logical operation;
 2. a typed receipt containing the provider reference needed to compensate;
 3. reconciliation by that stable identity;
-4. bounded Start-to-Close/Schedule-to-Close timeouts and retry policy; and
-5. explicit retryable and non-retryable failures.
+4. its own timeout, shorter than the 30 seconds the Workflow allows a step; and
+5. a clear answer when the provider refuses a command (`NoEffectConfirmed`), instead of an error.
 
-On ambiguity, reconcile before retrying or compensating. If the provider proves success, continue
-from the confirmed receipt. If it proves no effect, a same-identity retry may be safe. If it cannot
-prove either outcome, stop automatic work and escalate.
+If the second request fails too, the Workflow reconciles once. If the provider proves success, the
+job continues from the confirmed receipt. If it proves no effect, or can't prove either, the Workflow
+undoes the finished steps.
 
 ## Compensation and human escalation
 
@@ -77,14 +80,20 @@ When the forward goal becomes unreachable, the Workflow automatically compensate
 effects in reverse dependency order. Compensation is another business operation; it does not erase
 history.
 
-Human escalation is reserved for unresolved cases: an unknown external outcome, missing authority,
-or a compensation whose result cannot be proven. It is not the normal failure path.
+A job waits for a person in one case: an undo whose result can't be confirmed. It is not the normal
+failure path. A job can also end as `human_required`, when a step's result stays unknown or the agent
+fails before anything was done. In v0.2.0 that job is closed, and no Update can resume it. Look the
+step up at the provider and settle it there.
 
 - A Query returns a read-only, typed operator view.
 - The application authenticates the operator and authorizes that Saga.
-- A validated Update binds the decision to the current event sequence and operation.
+- A validated Update binds the decision to the current event sequence and operation. It confirms that
+  the undo was done by hand. It can't ask for another try.
 - Stale, replayed, malformed, or unauthorized decisions are rejected.
 - An accepted Update is recorded in history before execution resumes.
+- **Send one decision at a time.** In v0.2.0, two that arrive at the same moment (or a double click)
+  jam the job for good, and restarting the Worker doesn't help. Disable the button after the first
+  click, and let one person answer.
 
 ## Privacy and data handling
 
@@ -110,17 +119,18 @@ the Temporal Web UI is not permission to decrypt private business payloads.
    export, backup policy, and alerts.
 2. **Deploy compatible Workers.** Pin the application artifact and task queue. Replay representative
    retained histories before rollout. Use Temporal's supported Worker/versioning strategy when a
-   change would alter Workflow commands.
+   change would alter Workflow commands. In v0.2.0, replacing a Worker while an agent is choosing
+   ends that job and undoes its finished steps, so deploy when few jobs are running.
 3. **Inject secrets into Activities.** Resolve OpenRouter and provider credentials from the
    deployment secret manager. Never pass them through Workflow history.
-4. **Observe.** Alert on exhausted Activity retries, reconciliation waits, compensation failures,
-   `human_required`, task-queue backlog, schedule-to-start latency, Workflow-task failures, and
-   Namespace capacity.
-5. **Recover provider ambiguity.** Reconcile by stable operation identity. Never infer success from
-   a missing response and never create a new idempotency key for the same logical effect.
+4. **Observe.** Alert on failed Activities, compensation failures, every job at `human_required`
+   (both the waiting ones and the closed ones), task-queue backlog, schedule-to-start latency,
+   Workflow-task failures, and Namespace capacity.
+5. **Recover provider ambiguity.** Look the step up at the provider by its operation ID. Never infer
+   success from a missing response and never create a new idempotency key for the same logical effect.
 6. **Resolve a human pause.** Show minimized evidence through a Query-backed application view.
-   Authenticate, authorize, validate, and submit the decision through an Update. Never edit
-   history or persistence directly.
+   Authenticate, authorize, validate, and submit one decision through an Update. Never edit history
+   or persistence directly.
 7. **Rotate credentials and encryption keys.** Keep decryption compatibility for retained history;
    test recovery before retiring an old key.
 8. **Delete data deliberately.** Apply Namespace retention and application deletion rules to

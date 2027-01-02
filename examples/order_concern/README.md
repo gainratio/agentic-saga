@@ -36,13 +36,14 @@ flowchart LR
 2. **Pick the next step** (`ResolutionAgent` in `demo.py`). It is offered only the steps allowed at
    that moment and picks one. The forward steps are `reserve_replacement`, `issue_shipping_credit`,
    `book_express_courier`, and then `verify_original_stopped`. You can replace this script with an
-   AI model; see the [agent adapter guide](../../docs/agent-adapter.md).
+   AI model; see the [AI model guide](../../docs/agent-adapter.md).
 3. **Run the job** (the library's `AgenticSagaWorkflow`, on Temporal). It checks each choice
-   against the allowed order and the limits. If a reply is lost, it asks the service what happened
-   before trying again. When `verify_original_stopped` finds the original parcel already on a
-   delivery truck, it undoes the finished steps, last one first: `cancel_express_courier`,
-   `reverse_shipping_credit`, `release_replacement`. If it can't confirm an undo, it stops in the
-   `HUMAN_REQUIRED` state and waits for a person.
+   against the allowed order and the limits. If a reply is lost, it sends the same request once more
+   with the same ID. If that fails too, it asks the service what happened. When
+   `verify_original_stopped` finds the original parcel already on a delivery truck, it undoes the
+   finished steps, last one first: `cancel_express_courier`, `reverse_shipping_credit`,
+   `release_replacement`. If it can't confirm an undo, it stops in the `HUMAN_REQUIRED` state and
+   waits for a person.
 4. **Do the work** (the functions in `provider.py`, registered in a `ToolRegistry`). Each step
    checks its inputs, and each step that changes something is paired with the step that undoes it.
    Every call carries a fixed request ID, so a repeated call is recognized instead of done twice.
@@ -97,9 +98,13 @@ Three other runs show the other ways a job can end:
 
 ```bash
 uv run poe demo happy-path            # the original parcel is stopped at the depot, so the replacement ships
-uv run poe demo lost-response         # the billing reply is lost; it checks first, so the customer isn't credited twice
+uv run poe demo lost-response         # the billing reply is lost; the credit is asked for twice, but given once
 uv run poe demo compensation-failure  # the reply to an undo is lost, so the job waits for a support lead
 ```
+
+In `lost-response`, the fake billing service recognizes the repeated ID. That is why the customer
+gets one credit and not two. In `compensation-failure`, the script also plays the support lead, so
+the job finishes by itself.
 
 Add `--step-delay 0` to run at full speed, or `--temporal-address localhost:7233` to use a Temporal
 server you already started with `temporal server start-dev`.
