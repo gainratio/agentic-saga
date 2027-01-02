@@ -40,6 +40,19 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **A run can no longer ask for more turns or tool calls than `saga.yaml` allows.** If it does, it
   fails at once, before any step, and the message names both numbers. In 0.2.0 these two limits had
   no effect on it.
+- **An undo step gets the whole receipt.** What a step returned now reaches its undo step unchanged.
+  In 0.2.0 a field whose name looks like a secret (`authorization_id`, `session_id`) was left out,
+  and an undo step that needs it was never called. An empty receipt, or one that differs from the
+  step's arguments (`USD` for `usd`), stopped the undo as well. Now the receipt counts, because it
+  is what the provider said. For a step that was done on 0.2.0 the missing fields stay missing.
+- **A long order number is not taken for a card number any more.** About one in ten 16-digit numbers
+  passes the check for card numbers. In 0.2.0 such a run was refused at the start, or a step got
+  `[REDACTED]` instead of the number. Now only the recording hides it.
+- **The Flight Recorder shows long jobs.** In 0.2.0 `project_run_trace` raised an error for a small
+  job with 30 steps. Now 99 steps work, and so does undoing them.
+- **The live demo does not crash on a busy computer** when Temporal says "no poller seen", and it
+  says what really happens: a script picks the steps, and after a lost answer the same request is
+  sent a second time before the run asks what happened.
 - **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
   before anything is sent again. In fact the same request is sent once more, with the same ID, and the
   lookup comes after that. See
@@ -75,6 +88,19 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **A late or outdated answer from a person** is refused with the error type `HumanResolutionStale`
   and a text that says why. It was a `ValueError`. Once the run has closed, the refusal comes from
   Temporal itself: `workflow execution already completed`.
+- **Receipts are kept as the provider gave them,** in Temporal's history and in the run's
+  `compensations`. In 0.2.0 what looked like a secret was taken out first. So return what the undo
+  step needs, and never a password, a key or a card number. To show a run to people, use
+  `project_run_trace`, which hides them.
+- **A field that looks like a secret now shows as `[REDACTED]`** in the run's events and in what the
+  agent reads. It used to be left out.
+- **An event without room for its arguments and receipt** says `"left_out": "too big to show"`. The
+  undo step still gets all of it. In 0.2.0 a run with more than 64 KB of both got stuck there.
+
+### Removed
+
+- Helpers in `agentic_saga.contracts.outcomes` that nothing uses any more: `normalize_*`, `safe_*`,
+  `*_is_safe` and the `SAFE_*` texts. `is_safe_outcome_correlation` stays.
 
 ## [0.2.0] - 2026-12-23
 

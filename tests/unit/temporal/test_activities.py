@@ -404,7 +404,7 @@ async def test_driver_exception_is_sanitized_before_temporal_serialization() -> 
     )
 
 
-async def test_decision_preserves_recent_public_event_evidence() -> None:
+async def test_decision_shows_the_agent_what_happened_but_no_secrets() -> None:
     driver = RecordingAgent()
     activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), _budget())
     request = _decision_request()
@@ -415,7 +415,7 @@ async def test_decision_preserves_recent_public_event_evidence() -> None:
             JsonObject,
             {
                 "outcome": "succeeded",
-                "public_receipt": {"available": 3},
+                "public_receipt": {"available": 3, "session_id": "cs_a1b2c3"},
                 "tool_name": "lookup",
             },
         ),
@@ -432,7 +432,7 @@ async def test_decision_preserves_recent_public_event_evidence() -> None:
     projection = thaw_json_object(driver.calls[0][0].projection)
     recent = cast(list[dict[str, object]], projection["recent_events"])
     details = cast(dict[str, object], recent[-1]["details"])
-    assert details["public_receipt"] == {"available": 3}
+    assert details["public_receipt"] == {"available": 3, "session_id": "[REDACTED]"}
 
 
 async def test_finish_is_advertised_only_when_workflow_allows_it() -> None:
