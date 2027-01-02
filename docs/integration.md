@@ -133,8 +133,8 @@ A few rules the example follows that are easy to miss:
   order twice, for as long as it keeps the finished job. It refuses an order that was undone too. To
   try that one again, include an attempt number, for example by hashing `f"{order_id}-2"`. `trip.py`
   uses a random ID because it books nothing.
-- **`build_worker` needs a sign-off activity,** the function that decides whether a person may approve
-  something. You need one even if no undo in your app can fail. `trip.py` has one that always refuses.
+- **`build_worker` needs a sign-off activity,** the function that says whether this person may decide
+  about a step or an undo that got stuck. You always need one. `trip.py` has one that always refuses.
   The demo has a working one: `verify_support_lead_resolution` in
   [`examples/order_concern/demo.py`](../examples/order_concern/demo.py).
 
@@ -249,11 +249,12 @@ Never return a password, a key, or a card number. The result stays in Temporal's
 read long numbers in it, and so can the company that runs the AI.
 
 Keep it small. A result may have 64 KB and 4,096 values in all, 16 KB in one text, 256 entries in one
-list or object, and 16 levels. A bigger one counts as an error, although the customer has paid: the
-step is sent once more, and it isn't undone. You have to put that right by hand.
+list or object, and 16 levels. A bigger one counts as a lost answer, although the customer has paid. If
+your `reconcile` returns it as well, the job waits for a person.
 
 This is how `main` works. Version 0.2.0 cleans the result first, so there:
 
+- A step whose result is too big is sent once more, and never undone.
 - A field named like a secret never reaches the undo: `authorization_id`, `session_id`, and names with
   `token`, `password`, or `secret` in them.
 - About one in ten numbers of 13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a

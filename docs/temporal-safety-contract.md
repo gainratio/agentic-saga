@@ -133,6 +133,8 @@ The test server is not an in-process production database and must never be prese
 | Typed client Query and Update operations | `tests/unit/temporal/test_client.py` |
 | Worker registration and sandbox | `tests/unit/temporal/test_worker.py` |
 | Happy path, compensation, lost response, and human pause | `tests/bdd/features/ecommerce_saga.feature` and `tests/bdd/steps/test_ecommerce_saga.py` |
+| Lost answers, killed Workers, and every decision a person can make | `tests/integration/temporal/test_lost_answers.py` |
+| Replay of Workflows that version 0.2.0 started | `tests/integration/temporal/test_stored_histories.py` |
 | Generic trace projection | `tests/unit/temporal/test_trace.py` |
 | Public API and removal of retired runtime | `tests/test_public_api.py` and `tests/test_repository_contract.py` |
 
