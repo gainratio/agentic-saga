@@ -82,7 +82,7 @@ class AgenticSagaWorkflow:
         return await self._stop("agent_turn_limit_exhausted")
 
     async def _run_turn(self) -> WorkflowState | None:
-        proposal = await self._decide_or_none()
+        proposal = await self._decide()
         if proposal is None:
             return await self._stop("agent_decision_failed")
         error = self._proposal_error(proposal)
@@ -103,15 +103,6 @@ class AgenticSagaWorkflow:
 
     def _was_given_up(self) -> bool:
         return self._last_decision is not None and self._last_decision.decision == "give_up"
-
-    async def _decide_or_none(self) -> Finish | ToolCall | object | None:
-        try:
-            return await self._decide()
-        except ActivityError as error:
-            cause = error.cause
-            if isinstance(cause, ApplicationError) and cause.type == LIMITS_TOO_HIGH:
-                raise cause from None
-            return None
 
     @workflow.query
     def state(self) -> WorkflowState:
@@ -154,20 +145,20 @@ class AgenticSagaWorkflow:
             compensations=(),
         )
 
-    async def _decide(self) -> Finish | ToolCall | object:
+    async def _decide(self) -> Finish | ToolCall | object | None:
         request = self._decision_request()
         self._agent_calls += 1
         name = f"agent-decision-{request.saga_seq}"
         result = await self._ask_patiently(
             AGENT_DECISION_ACTIVITY, request, AgentDecisionResult, name
         )
-        return result.proposal
+        return None if result is None else result.proposal
 
     async def _ask_patiently[ResultT](
         self, activity: str, request: object, returns: type[ResultT], name: str
-    ) -> ResultT:
+    ) -> ResultT | None:
         """Call an Activity that changes nothing, so that asking twice is harmless."""
-        result = await workflow.execute_activity(
+        call = workflow.start_activity(
             activity,
             request,
             result_type=returns,
@@ -175,7 +166,7 @@ class AgenticSagaWorkflow:
             retry_policy=patient_retry(self._saga().patience_seconds),
             activity_id=name,
         )
-        return cast(ResultT, result)
+        return await _answer_or_none(call)
 
     def _decision_request(self) -> AgentDecisionRequest:
         saga = self._saga()
@@ -260,13 +251,11 @@ class AgenticSagaWorkflow:
 
     async def _read(self, tool: WorkflowTool, request: ToolActivityRequest) -> ToolActivityResult:
         name = request.identity().operation_id
-        try:
-            result = await self._ask_patiently(
-                BUSINESS_TOOL_ACTIVITY, request, ToolActivityResult, name
-            )
-        except ActivityError:
-            result = ToolActivityResult.failed("read_activity_failed")
-        result = _normalize_proof_result(tool, result)
+        answer = await self._ask_patiently(
+            BUSINESS_TOOL_ACTIVITY, request, ToolActivityResult, name
+        )
+        failed = ToolActivityResult.failed("read_activity_failed")
+        result = _normalize_proof_result(tool, answer or failed)
         self._record_event("forward_result", _read_details(tool, request, result))
         return result
 
@@ -482,6 +471,23 @@ class AgenticSagaWorkflow:
         if self._input is None:
             raise RuntimeError("workflow input is not initialized")
         return self._input
+
+
+async def _answer_or_none[ResultT](call: workflow.ActivityHandle[ResultT]) -> ResultT | None:
+    """Wait for an answer until the patience is over or somebody stops the run."""
+    try:
+        return await call
+    except ActivityError as error:
+        _raise_if_limits_too_high(error.cause)
+    except asyncio.CancelledError:  # The answer came in together with the cancel.
+        if not asks_first():
+            raise
+    return None
+
+
+def _raise_if_limits_too_high(cause: BaseException | None) -> None:
+    if isinstance(cause, ApplicationError) and cause.type == LIMITS_TOO_HIGH:
+        raise cause from None
 
 
 async def _until(condition: Callable[[], bool]) -> None:

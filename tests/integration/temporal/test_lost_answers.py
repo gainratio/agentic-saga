@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -22,6 +22,7 @@ from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateFailedError
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 
+from agentic_saga.contracts.actions import AgentProposal
 from agentic_saga.contracts.common import JsonObject, thaw_json_object
 from agentic_saga.contracts.outcomes import (
     EffectOutcome,
@@ -32,7 +33,7 @@ from agentic_saga.contracts.outcomes import (
     ReconcileUnsupported,
     ReconciliationOutcome,
 )
-from agentic_saga.contracts.runtime import SagaStatus
+from agentic_saga.contracts.runtime import SagaObservation, SagaStatus, ToolDescriptor
 from agentic_saga.contracts.tools import EffectContext, EffectToolDefinition, ToolRegistry
 from agentic_saga.temporal import (
     HumanCompensationResolution,
@@ -50,6 +51,8 @@ from tests.support.shop import (
     Lookup,
     Order,
     OutOfStock,
+    shop_desk,
+    shop_hands,
     shop_order,
     shop_step,
     shop_temporal,
@@ -167,11 +170,11 @@ class _Run:
         )
         return await resolve_human_compensation(self.handle, resolution)
 
-    async def until_a_timer_runs(self) -> None:
+    async def until_history_has(self, what: str, times: int = 1) -> None:
         while True:
-            async for event in self.handle.fetch_history_events():
-                if event.HasField("timer_started_event_attributes"):
-                    return
+            events = self.handle.fetch_history_events()
+            if sum([event.WhichOneof("attributes") == what async for event in events]) >= times:
+                return
             await asyncio.sleep(0.01)
 
 
@@ -546,9 +549,47 @@ async def test_a_cancel_while_a_step_is_unclear_undoes_it_once_it_turns_up() -> 
     shop = _shop_with("charge", BadProvider(lost=(25,)))
 
     async with _selling(shop) as run:
-        await run.until_a_timer_runs()
+        await run.until_history_has("timer_started_event_attributes")
         await run.handle.cancel()
         state = await run.handle.result()
+
+    assert (len(shop.charge.requests), len(shop.refund.requests)) == (1, 1)
+    assert shop.ship == BadProvider(), "nothing new is started"
+    assert state.status is SagaStatus.COMPENSATED_VERIFIED
+
+
+@dataclass(frozen=True)
+class _ThinksAboutTheParcel(Agent):
+    is_thinking: asyncio.Event = field(default_factory=asyncio.Event)
+    may_answer: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def next_action(
+        self, observation: SagaObservation, available_tools: Sequence[ToolDescriptor]
+    ) -> AgentProposal:
+        if "charge" not in {tool.name for tool in available_tools}:
+            self.is_thinking.set()
+            await self.may_answer.wait()
+        return await super().next_action(observation, available_tools)
+
+
+async def test_a_cancel_that_comes_in_together_with_an_answer_still_undoes_the_charge() -> None:
+    shop, agent = _Shop(), _ThinksAboutTheParcel(Ledger(Path("nobody writes here")))
+
+    async with (
+        asyncio.timeout(_A_TEST_HANGS_AFTER_SECONDS),
+        await shop_temporal() as temporal,
+        shop_hands(temporal.client, "shop", agent, shop.registry()),
+    ):
+        async with shop_desk(temporal.client, "shop"):
+            handle = await start_saga(temporal.client, shop_order(_SAGA_ID), task_queue="shop")
+            await agent.is_thinking.wait()
+        # Nobody looks after the run now. The next Worker hears the answer and the cancel at once.
+        agent.may_answer.set()
+        run = _Run(temporal, handle)
+        await run.until_history_has("activity_task_completed_event_attributes", times=3)
+        await handle.cancel()
+        async with shop_desk(temporal.client, "shop"):
+            state = await handle.result()
 
     assert (len(shop.charge.requests), len(shop.refund.requests)) == (1, 1)
     assert shop.ship == BadProvider(), "nothing new is started"

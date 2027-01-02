@@ -75,6 +75,9 @@ for a person, or undoes its finished steps.
 - **Two people can answer at the same moment.** The first answer counts, the second person is told
   that the run has moved on, and the run carries on. In 0.2.0 both waited in vain and the run was
   stuck. A run that is stuck this way carries on as soon as a worker with this version runs it.
+- **A cancelled run always undoes its finished steps.** In 0.2.0, when the cancel and the agent's answer
+  reached the worker together, for example after a restart, the run closed at once. A customer who had
+  paid got nothing back.
 - **A run can no longer ask for more turns or tool calls than `saga.yaml` allows.** If it does, it
   fails at once, before any step, and the message names both numbers. In 0.2.0 these two limits had
   no effect on it.

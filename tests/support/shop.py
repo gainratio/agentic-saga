@@ -218,17 +218,41 @@ async def shop_temporal() -> WorkflowEnvironment:
 def shop_worker(
     client: Client, task_queue: str, agent: AgentDriver, registry: ToolRegistry
 ) -> Worker:
+    return _worker(client, task_queue, [AgenticSagaWorkflow], _activities(agent, registry))
+
+
+def shop_desk(client: Client, task_queue: str) -> Worker:
+    """Look after the runs, and leave the work itself to ``shop_hands``."""
+    return _worker(client, task_queue, [AgenticSagaWorkflow], [])
+
+
+def shop_hands(
+    client: Client, task_queue: str, agent: AgentDriver, registry: ToolRegistry
+) -> Worker:
+    return _worker(client, task_queue, [], _activities(agent, registry))
+
+
+def _activities(agent: AgentDriver, registry: ToolRegistry) -> list[Callable[..., object]]:
     activities = TemporalActivities(agent, registry, BUDGET)
+    return [
+        activities.decide,
+        activities.execute_tool,
+        activities.reconcile,
+        _anyone_may_decide,
+    ]
+
+
+def _worker(
+    client: Client,
+    task_queue: str,
+    workflows: list[type],
+    activities: list[Callable[..., object]],
+) -> Worker:
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[AgenticSagaWorkflow],
-        activities=[
-            activities.decide,
-            activities.execute_tool,
-            activities.reconcile,
-            _anyone_may_decide,
-        ],
+        workflows=workflows,
+        activities=activities,
         workflow_runner=saga_workflow_runner(),
         # Without a cache the run is replayed from its history at every step, and another Worker
         # can take it over. The test server never takes a cached run away from a dead Worker.

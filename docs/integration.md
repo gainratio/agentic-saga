@@ -227,9 +227,10 @@ again. Look the step up by its ID and return one of these:
 
 If your service can't look anything up but recognizes repeated IDs, say for how long, with
 `idempotency_retention_seconds` in the step's `ToolCapabilities`. Within that time, the library sends
-the step again instead of asking a person. Take the number from the service's own documentation:
-[Stripe](https://docs.stripe.com/api/idempotent_requests), for example, keeps an ID for at least 24
-hours, which is `86_400`.
+the step again instead of asking a person. A whole call has to fit in, so a number below the 60
+seconds that a call may take changes nothing: a person is asked. Take the number from the service's
+own documentation: [Stripe](https://docs.stripe.com/api/idempotent_requests), for example, keeps an ID
+for at least 24 hours, which is `86_400`.
 
 Write `execute` and `reconcile` as `async def`, and give your HTTP client a time limit of its own,
 shorter than the 60 seconds a call may take. When the time is up, the worker can stop an `async`

@@ -358,7 +358,7 @@ providers.
 | While nobody knows what became of a step or an undo, nothing else is done, and the job stays open | Same file, for a service that can't look anything up, is away, or contradicts itself |
 | An uncertain refund pauses for an authorized person; stale and unauthorized decisions are rejected | The feature file from above, "An uncertain refund pauses for an authorized person" |
 | A crash or a deploy while the AI is choosing doesn't undo a paid order | `tests/integration/temporal/test_hiccups.py`, which kills a real worker process |
-| A job started on 0.2.0 carries on | `tests/integration/temporal/test_stored_histories.py`, which replays eight jobs recorded with 0.2.0 |
+| A job started on 0.2.0 carries on | `tests/integration/temporal/test_stored_histories.py`, which replays nine jobs recorded with 0.2.0 |
 | Workflow logic is deterministic and covered | `uv run poe gate`: strict typing, Xenon grade A complexity, and at least 90% branch coverage on the core |
 | The packaged wheel works from a clean commit | `uv run poe release-candidate`; see [PROVENANCE.md](../PROVENANCE.md) |
 
