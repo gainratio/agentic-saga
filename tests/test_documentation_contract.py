@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from agentic_saga import temporal
 from agentic_saga.temporal import workflow
 
 ROOT = Path(__file__).parents[1]
@@ -81,6 +82,7 @@ def test_temporal_safety_contract_names_the_public_functions() -> None:
         "resolve_human_compensation",
     )
     assert all(value in contract for value in required)
+    assert all(hasattr(temporal, value) for value in required)
 
 
 def test_temporal_safety_contract_maps_claims_to_existing_evidence() -> None:
