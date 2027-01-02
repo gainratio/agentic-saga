@@ -74,6 +74,7 @@ class ScenarioActivities:
     )
     verification_calls: list[HumanResolutionVerificationRequest] = field(default_factory=list)
     verifications_at_once: asyncio.Barrier | None = None
+    second_verification_takes: float = 0.0
     time_limits: set[timedelta | None] = field(default_factory=set)
 
     @activity.defn(name=AGENT_DECISION_ACTIVITY)
@@ -133,8 +134,11 @@ class ScenarioActivities:
         self, request: HumanResolutionVerificationRequest
     ) -> HumanResolutionVerificationResult:
         self.verification_calls.append(request)
+        second = len(self.verification_calls) == 2
         if self.verifications_at_once is not None:
             await self.verifications_at_once.wait()
+        if second:
+            await asyncio.sleep(self.second_verification_takes)
         return self.verification_result
 
 
@@ -1199,8 +1203,11 @@ async def test_unverified_human_resolution_is_rejected_and_remains_waiting(
     assert waiting.events[-1].after_status is SagaStatus.HUMAN_REQUIRED
 
 
+@pytest.mark.parametrize(
+    "second_verification_takes", [0.0, 0.5], ids=["same time", "after the run is done"]
+)
 async def test_the_second_of_two_approvals_is_refused_and_the_run_carries_on(
-    temporal_environment: WorkflowEnvironment,
+    temporal_environment: WorkflowEnvironment, second_verification_takes: float
 ) -> None:
     activities = ScenarioActivities(
         decisions=deque(("reserve", "ship")),
@@ -1213,6 +1220,7 @@ async def test_the_second_of_two_approvals_is_refused_and_the_run_carries_on(
             "release": ReconciliationActivityResult.unresolved("pending", "release_outcome_unknown")
         },
         verifications_at_once=asyncio.Barrier(2),
+        second_verification_takes=second_verification_takes,
     )
     tools = (_effect("reserve", "release"), _effect("ship", "cancel_ship"))
 
