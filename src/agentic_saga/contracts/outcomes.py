@@ -20,8 +20,9 @@ class EffectConfirmed(BaseModel):
     """Say that it happened, and return the provider's receipt.
 
     The undo step gets the receipt exactly as it is, so put in what the undo needs: a payment
-    number, a booking number. The receipt also stays in Temporal's history, where everybody with
-    access can read it. Never put in a password, a key or a card number.
+    number, a booking number. Where a field is also one of the step's arguments, the receipt counts.
+    The receipt stays in Temporal's history, where everybody with access can read it. Never put in a
+    password, a key or a card number.
     """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
