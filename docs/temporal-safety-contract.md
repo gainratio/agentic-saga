@@ -6,8 +6,8 @@ developers who know Temporal.
 In short: the agent can only pick from the steps allowed right now. The Temporal Workflow checks the
 pick, records it, runs the step as an Activity, and undoes finished steps in reverse order. It waits
 for a person only when it can't confirm an undo, and your app has to check who that person is.
-[When something goes wrong](integration.md#when-something-goes-wrong) says what version 0.2.0 does
-when a step, an undo, a worker, or the AI fails, and what it can't do yet.
+[When something goes wrong](integration.md#when-something-goes-wrong) says what happens when a step,
+an undo, a worker, or the AI fails, and what the library can't do yet.
 
 ## Exact v0.2 claims
 
@@ -73,8 +73,9 @@ Temporal may deliver an Activity more than once. The Activity request carries st
 and operation identity. A provider adapter must treat the same identity plus the same command as
 the same logical effect and reject identity reuse with a different command.
 
-A successful effect returns a typed receipt. If an Activity fails or its reply is lost, version 0.2.0
-sends the same request once more with the same identity. If that fails too, it reconciles once.
+A successful effect returns a typed receipt. If an Activity fails or its reply is lost, the Workflow
+sends the same request once more with the same identity. If that fails too, or is turned down, it
+reconciles once: a "no" to the second request says nothing about the first.
 Reconciliation can establish that:
 
 - the effect occurred, so the job continues with the receipt;
@@ -91,8 +92,8 @@ Compensation is also at least once and needs the same idempotency and reconcilia
 Before an Update is accepted, the application-owned verifier must authenticate the person,
 authorize access to the Saga, and bind the decision to the unresolved operation. The Workflow
 rejects stale event sequences and state-incompatible decisions. An accepted decision is recorded
-in history and resumes compensation. Send one at a time: in version 0.2.0, a second one that arrives
-while the first is being checked jams the Workflow
+in history and resumes compensation. If two arrive at once, the first counts and the second is refused.
+In version 0.2.0 the second one jams the Workflow
 ([how to free it](operations.md#two-approvals-at-once)).
 
 ## Data boundary

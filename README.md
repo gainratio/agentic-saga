@@ -83,18 +83,15 @@ You don't need it if:
 ## What it does not do
 
 - It can't take back something like a sent email. Send that after the job.
-- It can't run a step longer than 30 seconds.
+- It can't run a step longer than 60 seconds by default.
 - For real use, you need your own Temporal server or Temporal Cloud.
 - Temporal stores what goes in and out of each step, so
   [turn on encryption](SECURITY.md#encrypt-private-data) for private data.
 - An AI model you connect sees the goal, what earlier steps sent and got back, and any message you
   have it read.
 - It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not PyPI.
-
-Two limits in 0.2.0:
-
-- A crash, a deploy, or one failed call to the AI while it picks a step ends the job, and the
-  finished steps are undone.
+- If the AI doesn't answer, it is asked again for ten minutes (not in 0.2.0). That can be 16 paid
+  calls. Then the finished steps are undone.
 - If it can't find out whether a step worked, it undoes the others and closes the job. Check that
   step yourself. It waits for a person only when an undo can't be confirmed.
 

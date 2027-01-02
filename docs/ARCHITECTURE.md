@@ -26,7 +26,7 @@ flowchart LR
     A["Agent proposes one<br/>allowed step"] --> B["Fixed rules check it<br/>(Temporal Workflow)"]
     B --> C["Step runs against<br/>the outside service"]
     C --> D["Proven done, or undone<br/>newest-first"]
-    B -.->|"not allowed:<br/>the job stops"| D
+    B -.->|"not allowed:<br/>ask again"| A
 
     classDef purple fill:#f0e8f8,stroke:#9a7ab8,color:#171717
     classDef blue fill:#e8f4f8,stroke:#7aa7b8,color:#171717
@@ -43,11 +43,12 @@ with the step that undoes it. On every turn the agent sees the goal, what earlie
 back, and only the tools that are allowed right now, and proposes one. The Workflow checks that
 proposal, runs it, and records the result. If a step fails or its reply is lost, the Workflow sends
 the same request once more, with the same ID. If that fails too, it asks the provider what happened.
+An agent that doesn't answer, or picks a step that isn't allowed, is asked again.
 
 When the job can't be proven complete, the Workflow undoes every confirmed step in reverse order. If
 an undo can't be confirmed, it waits for an authorized person.
 [When something goes wrong](integration.md#when-something-goes-wrong) says what happens when a step,
-an undo, a worker, or the AI fails, and what version 0.2.0 can't do yet.
+an undo, a worker, or the AI fails, and what the library can't do yet.
 
 ## What is a Saga?
 
@@ -77,7 +78,7 @@ flowchart TD
     G["The goal, what happened so far,<br/>and the steps allowed now"] --> D["The agent picks one step"]
     D --> W["The Workflow<br/>checks the pick"]
     W -->|"allowed"| A["The step runs"]
-    W -->|"not allowed"| R["Stop, and undo<br/>the finished steps"]
+    W -->|"not allowed"| R["Ask again. Still no good pick?<br/>Undo the finished steps"]
     A --> O["Write down the result,<br/>or ask the service<br/>what happened"]
     O --> P["Next step, done and<br/>checked, or undo"]
 ```
@@ -278,9 +279,13 @@ local.
 For Temporal Cloud, use `TemporalCloudConfig` with `connect_cloud_client`; its API key is a masked
 `SecretStr`. Never send a key through Temporal payloads.
 
-Two limits hold for the whole job: `max_agent_turns` and `max_tool_calls` on `SagaWorkflowInput`. The
-limits in `ExecutionBudget` and `saga.yaml` don't stop a job. They are shown to the agent, and the
-built-in AI drivers use their time and token numbers to cap each request.
+Two limits hold for the whole job: `max_agent_turns` and `max_tool_calls` on `SagaWorkflowInput`. They
+can't be higher than those in the worker's `ExecutionBudget`, which usually come from `saga.yaml`. The
+time and token numbers in there are shown to the agent, and the built-in AI drivers use them to cap
+each request. Nothing adds them up over a whole job.
+
+Two more settings on `SagaWorkflowInput` say how long to wait: `call_timeout_seconds` (60) for one call
+to the agent or a tool, and `patience_seconds` (600) for asking again.
 
 ## Data: what stays local and what leaves
 
@@ -303,8 +308,8 @@ the model you chose is sent that message too.
   can't succeed: its finished steps are undone, unless you set `require_terminal_proof=False`. A human
   decision is accepted only after your application's verification Activity authenticates its opaque
   authorization reference and it matches the current event and operation.
-- **Refuses rather than warns:** a proposal outside the allowed set never runs, and the job stops and
-  undoes its finished steps; failed proof does the same; an undo that can't be confirmed waits at
+- **Refuses rather than warns:** a proposal outside the allowed set never runs, and the agent is asked
+  again; failed proof undoes the finished steps; an undo that can't be confirmed waits at
   `HUMAN_REQUIRED` instead of guessing; stale and unauthorized human Updates are rejected.
 - **Not protected:** hostile Python installed in the Worker, outside services that cannot recognize
   a repeated request, private data placed in Temporal history without an encryption codec, and
@@ -330,7 +335,7 @@ the model you chose is sent that message too.
 
 The library cannot create atomic commits across external services, make a non-idempotent provider
 safe, contain hostile installed Python, or decide your organization's authorization policy. What
-version 0.2.0 can't do yet is in [When something goes wrong](integration.md#when-something-goes-wrong).
+it can't do yet is in [When something goes wrong](integration.md#when-something-goes-wrong).
 
 Workflow inputs and history must be public/redacted under the default converter. Applications that
 need private production payloads must configure a Temporal payload encryption codec backed by
@@ -348,6 +353,8 @@ providers.
 | A failed checkout is undone newest-first, each step once | `tests/bdd/features/ecommerce_saga.feature` scenario "A fulfillment rejection reverses completed work" |
 | A lost payment response does not charge twice, if the payment service recognizes a repeated ID | Same feature file, "A lost payment response does not charge twice" |
 | An uncertain refund pauses for an authorized person; stale and unauthorized decisions are rejected | Same feature file, "An uncertain refund pauses for an authorized person" |
+| A crash or a deploy while the AI is choosing doesn't undo a paid order | `tests/integration/temporal/test_hiccups.py`, which kills a real worker process |
+| A job started on 0.2.0 carries on | `tests/integration/temporal/test_stored_histories.py`, which replays three jobs recorded with 0.2.0 |
 | Workflow logic is deterministic and covered | `uv run poe gate`: strict typing, Xenon grade A complexity, and at least 90% branch coverage on the core |
 | The packaged wheel works from a clean commit | `uv run poe release-candidate`; see [PROVENANCE.md](../PROVENANCE.md) |
 

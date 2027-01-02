@@ -7,6 +7,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from agentic_saga.contracts.actions import AgentProposal, ToolCall
 from agentic_saga.contracts.common import (
     JsonObject,
     JsonPayloadError,
@@ -58,6 +59,8 @@ from agentic_saga.temporal.contracts import (
 from agentic_saga.temporal.workflow import (
     AGENT_DECISION_ACTIVITY,
     BUSINESS_TOOL_ACTIVITY,
+    LIMITS_TOO_HIGH,
+    PROVIDER_BUSY,
     RECONCILIATION_ACTIVITY,
 )
 
@@ -85,10 +88,12 @@ class TemporalActivities:
 
     @activity.defn(name=AGENT_DECISION_ACTIVITY)
     async def decide(self, request: AgentDecisionRequest) -> AgentDecisionResult:
+        _refuse_higher_limits(request, self._budget)
         observation = _observation(request, self._budget)
         tools = _descriptors(request, self._registry)
         try:
             proposal = await self._driver.next_action(observation, tools)
+            _require_runnable(proposal, request, self._registry)
             return AgentDecisionResult(proposal=proposal)
         except Exception:  # External driver boundary must not serialize provider details.
             _raise_activity_failure("agent driver failed", "AgentDriverFailure")
@@ -121,6 +126,32 @@ class TemporalActivities:
         effect = cast(EffectToolDefinition[BaseModel], definition)
         context = _reconcile_context(_reconciliation_identity(request))
         return await _invoke_reconciliation(effect, command, context)
+
+
+def _refuse_higher_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:
+    """Refuse a run that asks for more than its Worker allows, before there is work to undo."""
+    turns, calls = request.remaining_turns, request.remaining_tool_calls
+    allowed = turns <= budget.turn_limit and calls <= budget.tool_call_limit
+    if allowed or request.state.total_event_count > 1:
+        return
+    raise ApplicationError(
+        f"This run asks for {turns} turns and {calls} tool calls, but its worker allows only "
+        f"{budget.turn_limit} and {budget.tool_call_limit}. Nothing was done. Lower the run's "
+        "numbers, or raise the worker's, for example in saga.yaml.",
+        type=LIMITS_TOO_HIGH,
+        non_retryable=True,
+    )
+
+
+def _require_runnable(
+    proposal: AgentProposal, request: AgentDecisionRequest, registry: ToolRegistry
+) -> None:
+    """Raise if the step is not on offer or refuses its arguments: the agent is asked again."""
+    if not isinstance(proposal, ToolCall):
+        return
+    if proposal.tool_name not in request.available_tools:
+        raise UnknownToolError(proposal.tool_name)
+    _validated_command(registry, proposal.tool_name, proposal.arguments)
 
 
 def _observation(request: AgentDecisionRequest, budget: ExecutionBudget) -> SagaObservation:
@@ -159,8 +190,8 @@ def _remaining_budget(
 ) -> ExecutionBudget:
     return configured.model_copy(
         update={
-            "turn_limit": min(configured.turn_limit, request.remaining_turns),
-            "tool_call_limit": min(configured.tool_call_limit, request.remaining_tool_calls),
+            "turn_limit": request.remaining_turns,
+            "tool_call_limit": request.remaining_tool_calls,
         }
     )
 
@@ -349,10 +380,17 @@ def _tool_result(outcome: EffectOutcome, context: EffectContext) -> ToolActivity
     if isinstance(normalized, EffectConfirmed):
         return ToolActivityResult.succeeded(_public_object(normalized.receipt))
     if isinstance(normalized, NoEffectConfirmed):
-        return ToolActivityResult.failed(_NO_EFFECT)
+        return _no_effect_result(normalized, context)
     if isinstance(normalized, PartialEffectConfirmed):
         return ToolActivityResult.unresolved(_PARTIAL_EFFECT)
     return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+
+
+def _no_effect_result(outcome: NoEffectConfirmed, context: EffectContext) -> ToolActivityResult:
+    """A "no" to the second request says nothing about the first, whose answer got lost."""
+    if context.delivery_attempt > 1:
+        return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+    return ToolActivityResult.failed(PROVIDER_BUSY if outcome.try_again else _NO_EFFECT)
 
 
 def _reconcile_context(identity: ActivityIdentity) -> ReconcileContext:

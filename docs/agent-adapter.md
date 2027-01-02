@@ -20,9 +20,11 @@ TypeSafe that picks one answer from a list and says how sure it is.
 `terminal_proof_required: false`, so anyone can see that choice. `saga.yaml` has a field with the same
 name, but in 0.2.0 it changes nothing by itself: pass the value on yourself.
 
-**One failed call to the model ends the job in 0.2.0.** So does a crash or a deploy while the model is
-choosing. The model is not asked again, and the finished steps are undone.
-[When something goes wrong](integration.md#when-something-goes-wrong) says what else can end a job.
+**A model that doesn't answer is asked again for about ten minutes.** That can be 16 calls for one step,
+and you may pay for each. The same happens after a crash or a deploy while the model is choosing. If
+there is still no answer, the finished steps are undone. This is on `main`, not released yet. In 0.2.0
+the model is asked only once. [When something goes wrong](integration.md#when-something-goes-wrong)
+says what else can end a job.
 
 ```mermaid
 flowchart TD
@@ -109,7 +111,7 @@ inputs, and a sentence on when to pick it (`criteria`).
 
 - **Offer every step that is allowed now.** When `observation.finish_allowed` is true, also offer a
   `FinishIntent`, which says that the job is done. Without these choices a job can't get to its end.
-- **Never return an empty list.** In 0.2.0 that ends the job, and the finished steps are undone.
+- **Never return an empty list.** It counts as no answer, so in the end the finished steps are undone.
 - **If there is only one choice, it is taken without asking Jev.** In this example the steps have a
   fixed order, so Jev is never asked and nothing is paid.
 
@@ -152,8 +154,9 @@ Your list is refused when two choices have the same ID, when it offers a step th
 or when something in it looks like a card number, a password, or a key. That last check misses a lot
 (an email address gets through), so leave private data out yourself.
 
-In 0.2.0 a refused answer ends the job and the finished steps are undone. So does a request that fails
-or takes too long. Nothing is sent a second time. Temporal only notes `agent driver failed`. If you
+When an answer is refused, or a request fails or takes too long, Jev is asked again for about ten
+minutes. If no answer is good, the finished steps are undone. In 0.2.0 they are undone after the first
+one. Temporal only notes `agent driver failed`. If you
 call the driver from your own code, the error's `category` also says why: too many requests (429),
 request refused (any other 4xx), server error (5xx), no connection or no answer in time, or an answer
 that was refused.
@@ -193,8 +196,9 @@ is charged yet. The answer goes to the workflow, which checks it first and then 
 answer with two steps in it is refused.
 
 The model has no other tools and no memory of its own, and its temperature is zero. If it answers with
-plain text, or names a step it wasn't offered, it is asked once more. So one turn makes at most two
-requests. A request that fails is not sent again, and in 0.2.0 that ends the job.
+plain text, or names a step it wasn't offered, it is asked once more right away. If that is no use
+either, or a request fails, the question is asked again later, up to 16 times in about ten minutes. So
+one step can cost up to 32 requests. In 0.2.0 it is two at most, and then the job ends.
 
 The default model is `openai/gpt-oss-120b`. To use another one, set `OPENROUTER_MODEL`. A name that can
 point to a different model tomorrow, such as `openrouter/auto`, is refused.

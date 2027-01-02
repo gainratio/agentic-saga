@@ -18,7 +18,6 @@ from temporalio.worker import Worker
 from agentic_saga.contracts.actions import AgentProposal, Finish, ToolCall
 from agentic_saga.contracts.common import JsonObject, thaw_json_object
 from agentic_saga.contracts.runtime import (
-    ExecutionBudget,
     SagaGoal,
     SagaObservation,
     SagaStatus,
@@ -114,7 +113,7 @@ class _Completion:
 class _Execution:
     client: Client
     workflow_input: SagaWorkflowInput
-    registry: ToolRegistry
+    activities: TemporalActivities
     agent: CheckoutAgent
     provider: EcommerceProvider
     queue: str
@@ -208,14 +207,14 @@ def _execution(
     registry = build_registry(provider)
     context = _manifest_context(registry)
     agent = CheckoutAgent(_EXPECTED_FORWARD)
+    activities = TemporalActivities(agent, registry, context.budget)
     workflow_input = _workflow_input(registry, context, saga_id)
     queue = task_queue or f"ecommerce-{workflow_input.saga_id}"
-    return _Execution(client, workflow_input, registry, agent, provider, queue)
+    return _Execution(client, workflow_input, activities, agent, provider, queue)
 
 
 async def _run_workflow(execution: _Execution, resolve_human: bool) -> _Completion:
-    worker = _worker(execution.client, execution.queue, execution.registry, execution.agent)
-    async with worker:
+    async with _worker(execution):
         handle = await _start(execution.client, execution.workflow_input, execution.queue)
         if execution.provider.scenario is not ScenarioName.COMPENSATION_FAILURE:
             return _completed(execution.provider, execution.agent, await handle.result())
@@ -236,12 +235,11 @@ async def _capture_human_stop(
     return _Completion(execution.provider, execution.agent, state, state.status, False, False)
 
 
-def _worker(client: Client, queue: str, registry: ToolRegistry, agent: CheckoutAgent) -> Worker:
-    activities = TemporalActivities(agent, registry, _budget())
+def _worker(execution: _Execution) -> Worker:
     return build_worker(
-        client,
-        task_queue=queue,
-        activities=activities,
+        execution.client,
+        task_queue=execution.queue,
+        activities=execution.activities,
         human_resolution_activity=verify_demo_human_resolution,
     )
 
@@ -387,15 +385,6 @@ def _workflow_tool(registry: ToolRegistry, name: str) -> WorkflowTool:
         kind="read",
         proof_for_success=name == "verify_order",
         prerequisites=_PREREQUISITES[name],
-    )
-
-
-def _budget() -> ExecutionBudget:
-    return ExecutionBudget(
-        turn_limit=6,
-        tool_call_limit=4,
-        elapsed_ms_limit=180_000,
-        token_limit=6_000,
     )
 
 
