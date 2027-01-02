@@ -219,14 +219,24 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the short version of these rules a
 
 You need this only when you make a release. Neither command publishes anything.
 
+Commit your work first: the package is built from your last commit, and the second command fails when
+there are uncommitted changes. You also need Node 24 and the two installs from
+[section 6](#6-changing-the-web-ui). If an older build is still in the `dist/` folder, delete that
+folder.
+
 ```bash
-uv run poe release-candidate                # builds the package, installs it, and tries it
-uv run python scripts/measure_release.py    # runs all checks again and prints each result
+# Build the package, install it, and try it
+uv run poe release-candidate
+
+# Run all checks again, try the package you just built, and print each result
+AGENTIC_SAGA_RELEASE_ARTIFACTS="$PWD/dist/release" \
+AGENTIC_SAGA_RELEASE_WHEELHOUSE="$PWD/dist/release/wheelhouses/3.13" \
+  uv run python scripts/measure_release.py
 ```
 
-The first command builds from your last commit, so commit first, and delete the `dist/` folder if an
-older build is still in it. The second command needs Node 24, the two installs from
-[section 6](#6-changing-the-web-ui), and no uncommitted changes. A release has to pass all of this:
+The two settings in front of the second command tell it where the first one put the package, and the
+packages that it needs. They have to be full paths. `$PWD` is the folder you are in, so run both
+commands in the main folder of the repository. A release has to pass all of this:
 
 | What is checked | What is needed |
 | --- | --- |

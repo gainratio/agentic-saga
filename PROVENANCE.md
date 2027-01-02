@@ -17,23 +17,18 @@ commit has to pass every check in a clean checkout and in CI. Nothing is publish
 
 ## Check it yourself
 
-```bash
-uv run poe gate
-uv run poe release-candidate
-uv run python scripts/measure_release.py
-```
+[Check a release](docs/GETTING_STARTED.md#9-check-a-release) has the two commands, what you need for
+them, and what has to pass. This is what they do:
 
-[Check a release](docs/GETTING_STARTED.md#9-check-a-release) says what you need and what has to pass.
-This is what each command does:
+- **`uv run poe release-candidate`** builds the two files from your last commit and compares their
+  checksums. Then it installs the wheel in a new environment, from downloaded packages that each match
+  a pinned checksum, starts the command line tool, and imports the public functions.
+- **`scripts/measure_release.py`** runs `uv run poe gate` and the web page's own checks, installs the
+  wheel that the first command built, starts its demo page, and prints one line for each result.
 
-- **`gate`** checks style, types, and complexity, runs the ordinary tests and the Temporal tests, and
-  checks that they cover enough of the code. The Temporal tests use a test server that skips waiting
-  time. It is not a stand-in for a real Temporal Service.
-- **`release-candidate`** builds the two files from your last commit and compares their checksums. Then
-  it installs the wheel in a new environment, from downloaded packages that each match a pinned
-  checksum, starts the command line tool, and imports the public functions.
-- **`measure_release.py`** runs `gate` and the web page's own checks again, builds and installs the
-  package, starts its demo page, and prints one line for each result.
+`uv run poe gate` checks style, types, and complexity, runs the ordinary tests and the Temporal tests,
+and checks that they cover enough of the code. The Temporal tests use a test server that skips waiting
+time. It is not a stand-in for a real Temporal Service.
 
 CI does this for every pull request, on Python 3.12 and 3.13. It also installs the wheel in a clean
 environment and runs six browser tests on the page that comes with it. One of them opens a fresh page
