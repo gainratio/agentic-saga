@@ -91,6 +91,21 @@ A job waits for a person, as `human_required`, in two cases:
 The job stays open until somebody has decided, however long that takes, and `handle.result()` waits
 as long. Nothing else is done or undone meanwhile.
 
+### Find the jobs that wait
+
+Nothing tells you by itself, so look every few minutes. A Worker has to be running, because it is the
+Worker that answers:
+
+```python
+from agentic_saga.temporal import get_saga_handle, query_saga_state
+
+open_jobs = "WorkflowType = 'agentic_saga.workflow' AND ExecutionStatus = 'Running'"
+async for job in client.list_workflows(open_jobs):
+    state = await query_saga_state(get_saga_handle(client, job.id))
+    if state.status == "human_required":
+        print(job.id, state.human_required_reason)
+```
+
 ### Answer a job that waits
 
 Look the step up at the service, for example on your payment service's own page. Then tell the job

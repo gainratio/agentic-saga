@@ -298,8 +298,9 @@ longer than 60 seconds.
 
 **"About ten minutes"** means: after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute. That is up
 to 16 calls for one step, and your AI provider may charge for each. When every call runs into its 60
-seconds, it takes about 26 minutes. You can change both numbers on `SagaWorkflowInput`:
-`patience_seconds=600`, where 0 means "ask only once", and `call_timeout_seconds=60`.
+seconds, it takes about 26 minutes. Waiting for a `check_after` comes on top. You can change both
+numbers on `SagaWorkflowInput`: `patience_seconds=600`, where 0 means "ask only once", and
+`call_timeout_seconds=60`.
 
 "I found nothing" counts after 60 seconds, or after `call_timeout_seconds` if that is longer. If the
 patience is over sooner, a person decides.

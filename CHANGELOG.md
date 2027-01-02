@@ -28,15 +28,15 @@ steps it runs, and then a person may have to help with an undo.
 
 - **Expect runs that wait for a person.** When nobody can tell whether a step happened, the run stays
   open, and `handle.result()` comes back only after somebody has decided. 0.2.0 closed such a run as
-  `human_required`. So look for runs that wait, and answer them:
+  `human_required`. So look for runs that wait, and answer them. Both are in
   [When a job waits for a person](docs/operations.md#when-a-job-waits-for-a-person).
 - **`human_required` always means "open, and waiting for a person".** A run that stops before it has
   done anything now ends as `aborted_clean`. The reason is in the event before the last. So change this
   line:
 
   ```python
-  if state.status is SagaStatus.HUMAN_REQUIRED:  # 0.2.0
-  if state.status is SagaStatus.ABORTED_CLEAN:  # Now. See state.events[-2].details["reason_code"].
+  if state.status == "human_required":  # 0.2.0
+  if state.status == "aborted_clean":  # Now. See state.events[-2].details["reason_code"].
   ```
 
 - **Let your sign-off function look at `request.decision`.** A person can now say more than "it
