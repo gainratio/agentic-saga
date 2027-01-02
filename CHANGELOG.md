@@ -7,8 +7,12 @@ All notable changes to Agentic Saga are documented here. The format follows
 ## [Unreleased]
 
 Runs that were started on 0.2.0 carry on with this version. You do not have to let them finish
-first. One exception: a question that the agent is being asked at the moment the old worker stops
-still gets only its one try.
+first. Two exceptions:
+
+- A question that the agent is being asked at the moment the old worker stops still gets only its
+  one try.
+- A run that has not begun yet, and asks for more turns or tool calls than `saga.yaml` allows, now
+  fails at the start. 0.2.0 would have run it.
 
 Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
 was started by this version. Such a run waits until an updated worker picks it up.
@@ -17,36 +21,56 @@ was started by this version. Such a run waits until an updated worker picks it u
 
 - **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each
   step. One "too many requests", a dropped connection, a wrong argument, a crash or a deploy at that
-  moment, and the finished steps were undone. Now the agent is asked again, with growing waits, for
-  about ten minutes. A step that only reads something is asked again in the same way.
+  moment, and the finished steps were undone. Now the agent is asked again, with growing waits that
+  add up to ten minutes. A step that only reads something is asked again in the same way.
 - **Work that is finished and checked stays finished.** When every step is done and its proof is
   fresh, the run ends as `succeeded_verified`, even if the agent then goes silent, uses up its turns
   or picks a step that is not allowed. The run's `guard_rejected` event says which of these it was.
-  In 0.2.0 a paid order was refunded here.
+  In 0.2.0 a paid order was refunded here. If you work without a proof, the steps stand only when
+  none of them could be taken again. One parcel booked where three are allowed may be too few, so it
+  is still undone.
+- **A lost answer is looked up, even if the second request is turned down.** When a charge gets no
+  answer, it is sent a second time. In 0.2.0 a "no" to this second request was taken for the whole
+  truth, although the first one may have gone through. The customer was charged, and the run ended
+  as if nothing had happened. Now the library asks your `reconcile` what became of it. The same goes
+  for an undo.
 - **Two people can answer at the same moment.** The first answer counts, the second person is told
   that the run has moved on, and the run carries on. In 0.2.0 both waited in vain and the run was
   stuck. A run that is stuck this way carries on as soon as a worker with this version runs it.
-- **A run can no longer pass the limits in `saga.yaml`.** If it asks for more turns or tool calls
-  than its worker allows, it fails at once, before any step, and the message names both numbers. In
-  0.2.0 the limits in `saga.yaml` had no effect on it.
+- **A run can no longer ask for more turns or tool calls than `saga.yaml` allows.** If it does, it
+  fails at once, before any step, and the message names both numbers. In 0.2.0 these two limits had
+  no effect on it.
 
 ### Added
 
 - `SagaWorkflowInput.call_timeout_seconds` (default 60): how long one call to the agent or to a tool
   may take. Until now this was always 30 seconds.
 - `SagaWorkflowInput.patience_seconds` (default 600): how long to keep asking when there is no
-  answer. `0` means ask once, as 0.2.0 did.
+  answer. `0` means ask only once. That is stricter than 0.2.0, which tried a read twice: with `0`,
+  one failed read of the proof undoes a paid order.
 - `NoEffectConfirmed(reason=..., try_again=True)`: how an adapter says "nothing happened, the
   provider is only busy". The same request is sent again after a wait, and nothing is undone.
 
 ### Changed
 
-- **A model that does not answer can cost more:** up to 16 calls for one step, over about ten
-  minutes. Your model provider may charge for each.
+- **A model that does not answer can cost more.** One step can take up to 16 calls, and up to 32
+  with the Pydantic AI driver when the model answers in plain text instead of picking a step. Your
+  model provider may charge for each. It takes about ten minutes until the run gives up, or about 26
+  when every call runs into its time limit.
+- **A question that is asked again may use its share of tokens and time again.** `token_limit` and
+  `elapsed_ms_limit` in `saga.yaml` are divided among the turns. Nobody adds up what a whole run has
+  used. In one test, a model that kept answering in plain text used 11,322 output tokens with a
+  `token_limit` of 4,000.
+- **A provider that is busy for long makes the run's history longer.** Each wait adds 11 events:
+  165 for one step at the default, about 15,900 if you set the patience to a whole day. Temporal
+  allows 51,200 in one run.
+- **Cancelling a run no longer undoes work that is finished and proven.** If the run is only waiting
+  for the agent's last word, it now ends as `succeeded_verified`.
 - **A run that is refused because of its limits has used up its `saga_id`.** Start it again under a
   new one.
 - **A late or outdated answer from a person** is refused with the error type `HumanResolutionStale`
-  and a text that says why. It was a `ValueError`.
+  and a text that says why. It was a `ValueError`. Once the run has closed, the refusal comes from
+  Temporal itself: `workflow execution already completed`.
 
 ## [0.2.0] - 2026-12-23
 
