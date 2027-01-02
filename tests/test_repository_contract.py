@@ -98,6 +98,13 @@ def test_dagger_keeps_pinned_industry_strength_ci_contract() -> None:
     assert ":latest" not in source
 
 
+def test_dagger_runs_the_tests_of_the_ci_module_itself() -> None:
+    """Checked from out here: `.dagger/tests` can't tell anybody that nobody runs them."""
+    module = (ROOT / ".dagger" / "src" / "agentic_saga_ci" / "main.py").read_text()
+
+    assert "await _module_gate(verified).sync()" in module
+
+
 def test_release_measurement_has_no_legacy_runtime_claims() -> None:
     paths = (
         ROOT / "scripts" / "release_runner.py",

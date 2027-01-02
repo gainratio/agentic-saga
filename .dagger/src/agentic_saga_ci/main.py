@@ -420,6 +420,15 @@ def _dagger_dependency_audit(source: dagger.Directory) -> dagger.Container:
     )
 
 
+def _module_gate(source: dagger.Directory) -> dagger.Container:
+    """Run this module's own gate. Its tests need the bindings only the engine generates."""
+    sdk = dag.current_module().source().directory("sdk")
+    base = _python(source, PYTHON_IMAGES[-1]).with_directory(f"{SOURCE_ROOT}/.dagger/sdk", sdk)
+    base = base.with_workdir(f"{SOURCE_ROOT}/.dagger")
+    base = base.without_env_variable("UV_PROJECT_ENVIRONMENT")
+    return base.with_exec(["uv", "run", "--frozen", "--all-extras", "poe", "gate"])
+
+
 @object_type
 class AgenticSaga:
     """Run Agentic Saga's fixed repository-owned verification commands."""
@@ -438,6 +447,7 @@ class AgenticSaga:
     async def ci(self, commit_sha: str, repository: str) -> str:
         """Run guarded Temporal, frontend, and measured release gates."""
         verified = await _release_source(self.source, commit_sha, repository)
+        await _module_gate(verified).sync()
         artifacts, frontend = await _shared_outputs(verified)
         measurements = await _runtime_matrix(verified, artifacts, frontend)
         manifest = await _artifact_manifest(artifacts)
