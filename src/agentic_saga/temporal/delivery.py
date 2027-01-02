@@ -19,6 +19,8 @@ from temporalio.exceptions import ActivityError
 from agentic_saga.contracts.common import JsonObject
 from agentic_saga.temporal.contracts import (
     CANNOT_LOOK_UP,
+    COMMAND_REJECTED,
+    CONTRACT_MISMATCH,
     PROVIDER_BUSY,
     PROVIDER_PENDING,
     REPEAT_IS_SAFE,
@@ -41,6 +43,12 @@ _NO_ANSWER = "no_answer"
 _NOTHING_FOUND_YET = "nothing_found_yet"
 _QUESTION_FAILED = "reconciliation_activity_failed"
 _NOTHING_HAPPENED = ToolActivityResult.failed(_DID_NOT_HAPPEN)
+# Waiting changes nothing here: the provider keeps no list, or the undo can't use the receipt.
+_STAYS_THAT_WAY = {
+    ("unresolved", CANNOT_LOOK_UP),
+    ("failed", COMMAND_REJECTED),
+    ("failed", CONTRACT_MISMATCH),
+}
 # What to go by when a person says so and the provider doesn't know better.
 _WORD_OF_A_PERSON = {
     "did_not_happen": _NOTHING_HAPPENED,
@@ -101,8 +109,8 @@ class Delivery:
         return self.request.is_undo() or (can_still_work and not is_cancelled())
 
     def _waiting_helps(self) -> bool:
-        is_open = self._next_move() is not None and self.result.reason_code != CANNOT_LOOK_UP
-        return is_open and asks_first()
+        may_change = (self.result.outcome, self.result.reason_code) not in _STAYS_THAT_WAY
+        return may_change and self._next_move() is not None and asks_first()
 
     async def _pause(self, seconds: int) -> None:
         """Wait, and longer if the provider said when to ask again. A cancel ends the wait."""

@@ -47,6 +47,8 @@ from agentic_saga.contracts.tools import (
 )
 from agentic_saga.temporal.contracts import (
     CANNOT_LOOK_UP,
+    COMMAND_REJECTED,
+    CONTRACT_MISMATCH,
     PROVIDER_BUSY,
     PROVIDER_PENDING,
     REPEAT_IS_SAFE,
@@ -66,8 +68,6 @@ _NO_EFFECT = "provider_confirmed_no_effect"
 _PARTIAL_EFFECT = "partial_effect_confirmed"
 _UNKNOWN_EFFECT = "provider_outcome_unknown"
 _CONFLICT = "provider_evidence_conflict"
-_COMMAND_REJECTED = "command_rejected"
-_CONTRACT_MISMATCH = "tool_contract_mismatch"
 # A number the way JSON writes it. "10,00", "007" and "NaN" are not.
 _NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
 type _Definition = ReadToolDefinition[BaseModel, BaseModel] | EffectToolDefinition[BaseModel]
@@ -130,11 +130,11 @@ def _prepare(
     """Find the tool and fill in its command, or say why this Worker can't."""
     definition = _definition_or_none(registry, request.tool_name())
     if definition is None:
-        return _COMMAND_REJECTED
+        return COMMAND_REJECTED
     if not _request_matches_definition(request, definition):
-        return _CONTRACT_MISMATCH
+        return CONTRACT_MISMATCH
     command = _tool_command(registry, request)
-    return _COMMAND_REJECTED if command is None else (definition, command)
+    return COMMAND_REJECTED if command is None else (definition, command)
 
 
 def _refuse_higher_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:

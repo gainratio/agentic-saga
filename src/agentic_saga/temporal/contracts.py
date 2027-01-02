@@ -44,6 +44,8 @@ PROVIDER_BUSY = "provider_busy"
 PROVIDER_PENDING = "provider_pending"
 REPEAT_IS_SAFE = "provider_recognises_repeats"
 CANNOT_LOOK_UP = "provider_reconciliation_unsupported"
+COMMAND_REJECTED = "command_rejected"
+CONTRACT_MISMATCH = "tool_contract_mismatch"
 
 
 class _Contract(BaseModel):

@@ -295,6 +295,7 @@ longer than 60 seconds.
 | The worker crashes or is replaced while the AI is choosing | The next worker asks the AI again |
 | An undo fails | The same as for a step: asks first, and sends it again only if it did not happen |
 | An undo isn't done after about ten minutes, for example because the service refuses it | Waits at `human_required` for a person |
+| An undo can't use what the step returned | Waits at `human_required` for a person, right away |
 
 **"About ten minutes"** means: after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute. That is up
 to 16 calls for one step, and your AI provider may charge for each. When every call runs into its 60

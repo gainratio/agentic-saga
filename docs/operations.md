@@ -86,7 +86,8 @@ A job waits for a person, as `human_required`, in two cases:
 
 - **Nobody can tell whether a step or an undo happened.** Your `reconcile` gave no clear answer for
   about ten minutes, or the service can't look anything up.
-- **An undo doesn't get done,** for example because the service has refused it for about ten minutes.
+- **An undo doesn't get done.** The service has refused it for about ten minutes, or the undo can't use
+  what the step returned.
 
 The job stays open until somebody has decided, however long that takes, and `handle.result()` waits
 as long. Nothing else is done or undone meanwhile.

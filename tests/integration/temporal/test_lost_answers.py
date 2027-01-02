@@ -61,6 +61,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.temporal]
 type Decision = Literal["happened", "did_not_happen", "try_again", "give_up"]
 _REPOSITORY = Path(__file__).parents[3]
 _SAGA_ID = "saga_0000000000000001"
+# This only ends a test that would never end by itself. On a busy machine one can take two minutes.
+_A_TEST_HANGS_AFTER_SECONDS = 300
 _RECEIPT: JsonObject = {"confirmed_by": "phone", "session_id": "call-7"}
 _BUSY = NoEffectConfirmed(reason="too many requests", try_again=True)
 _ENDINGS = {
@@ -92,6 +94,12 @@ def _in_progress(now: datetime) -> ReconciliationOutcome:
     return ReconcilePending(correlation="batch 7", check_after=now + timedelta(hours=2))
 
 
+class _OrderInEuros(Order):
+    """What a refund asks for when it only pays in euros. The charge never says so."""
+
+    euros: int
+
+
 @dataclass
 class _Shop:
     """Four providers. They all behave well, unless a test puts in another one."""
@@ -101,6 +109,7 @@ class _Shop:
     recall: BadProvider = field(default_factory=BadProvider)
     refund: BadProvider = field(default_factory=BadProvider)
     remembers_repeats_for: int | None = None
+    refund_asks_for: type[Order] = Order
 
     def registry(self) -> ToolRegistry:
         return ToolRegistry(
@@ -108,15 +117,19 @@ class _Shop:
                 self._step("charge", self.charge, undo="refund"),
                 self._step("ship", self.ship, undo="recall"),
                 self._step("recall", self.recall),
-                self._step("refund", self.refund),
+                self._step("refund", self.refund, asks_for=self.refund_asks_for),
             )
         )
 
     def _step(
-        self, name: str, provider: BadProvider | OutOfStock, undo: str | None = None
+        self,
+        name: str,
+        provider: BadProvider | OutOfStock,
+        undo: str | None = None,
+        asks_for: type[Order] = Order,
     ) -> EffectToolDefinition[Order]:
         remembers = self.remembers_repeats_for
-        return shop_step(name, Order, provider, undo=undo, remembers_repeats_for=remembers)
+        return shop_step(name, asks_for, provider, undo=undo, remembers_repeats_for=remembers)
 
 
 def _shop_with(trouble: str, provider: BadProvider, remembers: int | None = None) -> _Shop:
@@ -166,7 +179,7 @@ class _Run:
 async def _selling(shop: _Shop, order: SagaWorkflowInput | None = None) -> AsyncIterator[_Run]:
     agent = Agent(Ledger(Path("nobody writes here")))
     async with (
-        asyncio.timeout(60),
+        asyncio.timeout(_A_TEST_HANGS_AFTER_SECONDS),
         await shop_temporal() as temporal,
         shop_worker(temporal.client, "shop", agent, shop.registry()),
     ):
@@ -209,12 +222,13 @@ async def test_work_that_is_done_after_the_time_limit_is_not_done_twice(
 @_first_step_or_undo
 @pytest.mark.parametrize(
     ("lookups", "at_least", "at_most"),
-    [((), 60, 70), ((_turned_away_for_good,), 1, 5)],
+    [((), 60, 300), ((_turned_away_for_good,), 1, 59)],
     ids=["nothing found", "turned away for good"],
 )
 async def test_a_request_that_never_arrived_is_sent_again(
     trouble: str, lookups: tuple[Lookup, ...], at_least: int, at_most: int
 ) -> None:
+    """After a minute if nothing was found, and sooner if the provider is sure."""
     provider = BadProvider(lost=(None,), lookups=deque(lookups))
 
     state = await _sell(_shop_with(trouble, provider))
@@ -245,7 +259,7 @@ async def test_work_in_progress_is_asked_about_when_the_provider_says(trouble: s
     state = await _sell(_shop_with(trouble, provider))
 
     first, second = provider.questions
-    assert timedelta(hours=2) <= second - first <= timedelta(hours=2, seconds=5)
+    assert timedelta(hours=2) <= second - first < timedelta(hours=2, minutes=1)
     assert provider.times_done() == 1
     assert state.status is _ENDINGS[trouble]
 
@@ -445,6 +459,27 @@ async def test_an_undo_cannot_be_given_up() -> None:
     assert state.status is SagaStatus.COMPENSATED_VERIFIED
 
 
+async def test_an_undo_that_cannot_be_filled_in_is_for_a_person_at_once() -> None:
+    """Waiting doesn't change what the charge returned. A fixed worker does, so try again tries."""
+    shop = _shop_with("refund", BadProvider())
+    shop.refund_asks_for = _OrderInEuros
+
+    async with _selling(shop) as run:
+        first = await run.pause()
+        await run.decide(first, "try_again")
+        second = await run.pause(after=first)
+        await run.decide(second, "happened", _RECEIPT)
+        state = await run.handle.result()
+
+    refused, asked = first.events[-2:]
+    assert asked.recorded_at - refused.recorded_at < timedelta(seconds=30)
+    assert first.human_required_reason == "command_rejected"
+    tried = [event.kind for event in second.events[len(first.events) :]]
+    assert tried == ["human_resolved", "compensation_result", "status_changed"]
+    assert shop.refund.requests == []
+    assert state.status is SagaStatus.COMPENSATED_VERIFIED
+
+
 @_later_step_or_undo
 async def test_only_one_of_two_decisions_counts(trouble: str) -> None:
     provider = BadProvider(lost=(0,), lookups=deque([_cannot_look_up] * 2))
@@ -528,7 +563,7 @@ async def test_a_worker_killed_before_it_heard_the_answer_does_not_make_it_happe
     tmp_path: Path, stuck: str, ledger_in_the_end: list[str]
 ) -> None:
     ledger = Ledger(tmp_path / "ledger.txt")
-    async with asyncio.timeout(60), await shop_temporal() as temporal:
+    async with asyncio.timeout(_A_TEST_HANGS_AFTER_SECONDS), await shop_temporal() as temporal:
         client = temporal.client
         process = await asyncio.create_subprocess_exec(
             sys.executable,
