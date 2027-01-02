@@ -1,14 +1,21 @@
 from __future__ import annotations
 
-from collections.abc import Set
+import json
+import re
 from typing import Never, cast
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import AliasChoices, BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from agentic_saga.contracts.actions import AgentProposal, ToolCall
-from agentic_saga.contracts.common import JsonObject, JsonPayloadError, thaw_json_object
+from agentic_saga.contracts.common import (
+    JsonObject,
+    JsonPayloadError,
+    SerializableJson,
+    thaw_json_object,
+)
 from agentic_saga.contracts.outcomes import (
     EffectConfirmed,
     EffectOutcome,
@@ -63,7 +70,10 @@ _CONFLICT = "provider_evidence_conflict"
 _UNSUPPORTED = "provider_reconciliation_unsupported"
 _COMMAND_REJECTED = "command_rejected"
 _CONTRACT_MISMATCH = "tool_contract_mismatch"
+# A number the way JSON writes it. "10,00", "007" and "NaN" are not.
+_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
 type _Definition = ReadToolDefinition[BaseModel, BaseModel] | EffectToolDefinition[BaseModel]
+type _Values = dict[str, SerializableJson]
 
 
 class TemporalActivities:
@@ -242,27 +252,62 @@ def _reconciliation_command(
 def _undo_command(registry: ToolRegistry, undo: CompensationActivityRequest) -> BaseModel | None:
     """Fill in the undo from the step's arguments and its receipt.
 
-    Where the two differ the receipt counts, because it is what the provider said. Only a field that
-    the undo can't read, ``"USD"`` for ``"usd"`` say, is taken from the step's arguments instead.
+    Where the two differ the receipt counts, because it is what the provider said. If the undo can't
+    read it, a person decides: what the step asked for need not be what was done.
     """
-    names = _field_names(registry.definition(undo.tool_name).input_model)
-    values = _only(names, {**undo.arguments, **undo.forward_receipt})
+    model = registry.definition(undo.tool_name).input_model
+    asked, said = _by_field(model, undo.arguments), _by_field(model, undo.forward_receipt)
     try:
-        return _validated_command(registry, undo.tool_name, values)
+        return model.model_validate({**asked, **said})
     except ValidationError as error:
-        unreadable = {str(detail["loc"][0]) for detail in error.errors() if detail["loc"]}
-    values = {**values, **_only(unreadable, undo.arguments)}
-    return _command_or_none(registry, undo.tool_name, values)
+        unreadable = [detail["loc"] for detail in error.errors()]
+    for place in unreadable:
+        said = _reread(said, asked, place)
+    return _command_or_none(registry, undo.tool_name, cast(JsonObject, {**asked, **said}))
 
 
-def _field_names(model: type[BaseModel]) -> Set[str]:
-    """Name the fields as Python code does, and as JSON does where they have an alias."""
-    in_json: dict[str, object] = model.model_json_schema().get("properties", {})
-    return model.model_fields.keys() | in_json.keys()
+def _by_field(model: type[BaseModel], values: JsonObject) -> _Values:
+    """Pick what the undo asks for, whichever of a field's names it comes under."""
+    plain = thaw_json_object(values)
+    picked: _Values = {}
+    for name, field in model.model_fields.items():
+        names = _names(name, field)
+        found = [plain[key] for key in names if key in plain]
+        if found:
+            picked[names[0]] = found[0]
+    return picked
 
 
-def _only(names: Set[str], values: JsonObject) -> JsonObject:
-    return {name: values[name] for name in names & values.keys()}
+def _names(name: str, field: FieldInfo) -> list[str]:
+    """List the names of a field: what pydantic wants to read comes first, Python's own last."""
+    alias = field.validation_alias
+    choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
+    return [*(choice for choice in choices if isinstance(choice, str)), name]
+
+
+def _reread(said: _Values, asked: _Values, place: tuple[int | str, ...]) -> _Values:
+    """Put the one value that the undo can't read into other words."""
+    key = str(place[0]) if place else ""
+    if key not in said:
+        return said
+    value, step_value = said[key], asked.get(key)
+    if isinstance(value, dict):
+        inside = step_value if isinstance(step_value, dict) else {}
+        return {**said, key: _reread(value, inside, place[1:])}
+    return {**said, key: _in_other_words(value, step_value)}
+
+
+def _in_other_words(said: SerializableJson, asked: SerializableJson) -> SerializableJson:
+    """Turn ``"10.00"`` into a number, and ``"USD"`` into ``"usd"`` if the step wrote it so.
+
+    Nothing else: pydantic's own loose reading would take ``"12.00"`` for 12 cents.
+    """
+    if not isinstance(said, str):
+        return said
+    if _NUMBER.fullmatch(said):
+        return cast(float, json.loads(said))
+    is_same_word = isinstance(asked, str) and asked.casefold() == said.casefold()
+    return asked if is_same_word else said
 
 
 def _reconciliation_identity(request: ReconciliationActivityRequest) -> ActivityIdentity:

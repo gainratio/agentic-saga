@@ -17,9 +17,21 @@ from agentic_saga.contracts.common import (
     SerializableJson,
     thaw_json_object,
 )
-from agentic_saga.contracts.outcomes import EffectConfirmed, EffectOutcome, NoEffectConfirmed
+from agentic_saga.contracts.outcomes import (
+    EffectConfirmed,
+    EffectOutcome,
+    NoEffectConfirmed,
+    OutcomeUnknown,
+    ReconcileEffectConfirmed,
+    ReconciliationOutcome,
+)
 from agentic_saga.contracts.runtime import SagaObservation, SagaStatus, ToolDescriptor
-from agentic_saga.contracts.tools import EffectContext, ToolRegistry
+from agentic_saga.contracts.tools import (
+    EffectAdapter,
+    EffectContext,
+    ReconcileContext,
+    ToolRegistry,
+)
 from agentic_saga.temporal import WorkflowState, project_run_trace, start_saga
 from tests.support.shop import (
     Agent,
@@ -74,6 +86,23 @@ class Refunds(NoLookup):
 
 
 @dataclass
+class AnswersGetLost:
+    """Do the work, but only a look-up says so, and returns the receipt."""
+
+    receipt: JsonObject
+    asked_about: list[BaseModel] = field(default_factory=list)
+
+    async def execute(self, command: BaseModel, context: EffectContext) -> EffectOutcome:
+        return OutcomeUnknown(correlation="no reply")
+
+    async def reconcile(
+        self, command: BaseModel, context: ReconcileContext
+    ) -> ReconciliationOutcome:
+        self.asked_about.append(command)
+        return ReconcileEffectConfirmed(receipt=self.receipt)
+
+
+@dataclass
 class CuriousAgent:
     """Take the next step, and remember every word it was shown."""
 
@@ -90,9 +119,18 @@ class CuriousAgent:
 async def _undone_order(
     receipt: JsonObject, refunds: Refunds, agent: CuriousAgent, *, order_id: str = "order_1"
 ) -> WorkflowState:
+    return await _undone(Charges(receipt), refunds, agent, order_id)
+
+
+async def _undone(
+    charges: EffectAdapter[Order],
+    refunds: EffectAdapter[Refund],
+    agent: CuriousAgent,
+    order_id: str = "order_1",
+) -> WorkflowState:
     registry = ToolRegistry(
         (
-            shop_step("charge", Order, Charges(receipt), undo="refund"),
+            shop_step("charge", Order, charges, undo="refund"),
             shop_step("ship", Order, NothingLeftToShip(), undo="recall"),
             shop_step("refund", Refund, refunds),
             shop_step("recall", Order, NothingLeftToShip()),
@@ -179,3 +217,19 @@ async def test_secrets_in_a_receipt_are_hidden_from_the_agent_and_the_recording(
     assert "AUTH-20931" not in agent.shown + recording
     assert str(LONG_NUMBER) in agent.shown, "the agent may need the number for its next step"
     assert str(LONG_NUMBER) not in recording
+
+
+@pytest.mark.parametrize("extra", [{}, _nested(16)], ids=["small", "too deep to show"])
+async def test_a_receipt_that_had_to_be_looked_up_is_treated_the_same(
+    extra: JsonObject, agent: CuriousAgent
+) -> None:
+    charges = AnswersGetLost(cast(JsonObject, {"authorization_id": "AUTH-20931", **extra}))
+    refunds = AnswersGetLost({"authorization_id": "REFUND-77"})
+
+    state = await _undone(charges, refunds, agent)
+
+    assert state.status is SagaStatus.COMPENSATED_VERIFIED
+    assert refunds.asked_about == [Refund(order_id="order_1", authorization_id="AUTH-20931")]
+    shown = agent.shown + str(state.events)
+    assert "AUTH-20931" not in shown
+    assert "REFUND-77" not in shown

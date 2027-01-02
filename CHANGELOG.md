@@ -15,7 +15,9 @@ first. Two exceptions:
   fails at the start. 0.2.0 would have run it.
 
 Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
-was started by this version. Such a run waits until an updated worker picks it up.
+was started by this version. Such a run waits until an updated worker picks it up. Don't let old and
+new workers run side by side for long: a 0.2.0 worker still leaves out part of the receipts of the
+steps it runs, and then a person may have to help with an undo.
 
 ### Fixed
 
@@ -47,12 +49,13 @@ was started by this version. Such a run waits until an updated worker picks it u
   In 0.2.0 a field whose name looks like a secret (`authorization_id`, `session_id`) was left out,
   and an undo step that needs it was never called. An empty receipt, or one that differs from the
   step's arguments (`USD` for `usd`), stopped the undo as well. Now the receipt counts, because it
-  is what the provider said: if you ask for 12.00 and the provider takes 10.00, 10.00 is refunded.
-  Only a field that the undo step can't read is taken from the step's arguments. A run that got
-  stuck here carries on as soon as a worker with this version runs it. But what 0.2.0 left out is
-  gone: if the undo step needs it, a person decides.
-- **An undo step may use field names of its own (pydantic's `alias`).** In 0.2.0 such an undo step
-  was never called.
+  is what the provider said: if you ask for 12.00 and the provider takes 10.00, 10.00 is refunded,
+  also when the receipt says `"10.00"` as text, or `USD` for your `usd`. If the undo step can't use
+  what the receipt says, for example euros where it takes only dollars, nothing is sent and a person
+  decides. A run that got stuck here carries on as soon as a worker with this version runs it. But
+  what 0.2.0 left out is gone: if the undo step needs it, a person decides.
+- **An undo step may use field names of its own (pydantic's `alias`),** also when the provider answers
+  with `orderId` and your step says `order_id`. In 0.2.0 such an undo step was never called.
 - **A long order number is not taken for a card number any more.** About one in ten 16-digit numbers
   passes the check for card numbers. In 0.2.0 such a run was refused at the start, or a step got
   `[REDACTED]` instead of the number. Now only the recording hides it.
@@ -64,7 +67,7 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
   before anything is sent again. In fact the same request is sent once more, with the same ID, and the
   lookup comes after that. So a provider that does not recognise the ID charges twice, or refunds
-  twice. That also happens when a worker is killed in the middle of a step. See
+  twice. That also happens when a worker is killed or replaced in the middle of a step. See
   [When something goes wrong](docs/integration.md#when-something-goes-wrong).
 
 ### Added
@@ -116,6 +119,13 @@ was started by this version. Such a run waits until an updated worker picks it u
 
 - Helpers in `agentic_saga.contracts.outcomes` that nothing uses any more: `normalize_*`, `safe_*`,
   `*_is_safe` and the `SAFE_*` texts. `is_safe_outcome_correlation` stays.
+
+### Known problems
+
+- **A receipt that is too big counts as an error, although the customer has paid.** As in 0.2.0, the
+  step is sent once more and its undo is never called. A receipt may have 64 KB and 4,096 values in
+  all, 16 KB in one text, 256 entries in one list or object, and 16 levels. Return only what the undo
+  needs.
 
 ## [0.2.0] - 2026-12-23
 

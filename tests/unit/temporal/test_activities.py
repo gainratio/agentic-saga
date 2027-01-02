@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Literal, Self, cast
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from temporalio.api.failure.v1 import Failure
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ApplicationError
@@ -62,6 +62,7 @@ from agentic_saga.temporal.contracts import (
 
 pytestmark = pytest.mark.asyncio
 SAGA_ID = "saga_0123456789abcdef"
+_LONG_NUMBER = 1234567812345670  # It passes the check of a card number, as one in ten does.
 _SYNTHETIC_PRIVATE_VALUE = "Bearer synthetic-provider-secret"
 
 
@@ -86,14 +87,28 @@ class CompensationCommand(BaseModel):
 class RefundInDollars(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
-    amount: str
+    amount: float
     currency: Literal["usd"]
 
 
+class Price(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    value: str
+    currency: Literal["usd"]
+
+
+class RefundOfPrice(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    price: Price
+
+
 class RefundOfAnotherApi(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, populate_by_name=True)
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     amount: str = Field(alias="refundAmount")
+    payment: str = Field(validation_alias=AliasChoices("paymentId", "id"))
 
 
 class PartialRefund(BaseModel):
@@ -450,7 +465,7 @@ async def test_decision_shows_the_agent_what_happened_but_no_secrets() -> None:
             JsonObject,
             {
                 "outcome": "succeeded",
-                "public_receipt": {"available": 3, "session_id": "cs_a1b2c3"},
+                "public_receipt": {"order": _LONG_NUMBER, "session_id": "cs_a1b2c3"},
                 "tool_name": "lookup",
             },
         ),
@@ -467,7 +482,7 @@ async def test_decision_shows_the_agent_what_happened_but_no_secrets() -> None:
     projection = thaw_json_object(driver.calls[0][0].projection)
     recent = cast(list[dict[str, object]], projection["recent_events"])
     details = cast(dict[str, object], recent[-1]["details"])
-    assert details["public_receipt"] == {"available": 3, "session_id": "[REDACTED]"}
+    assert details["public_receipt"] == {"order": _LONG_NUMBER, "session_id": "[REDACTED]"}
 
 
 async def test_finish_is_advertised_only_when_workflow_allows_it() -> None:
@@ -601,16 +616,41 @@ async def test_compensation_command_uses_receipt_and_drops_forward_only_fields()
     assert adapter.calls[0][0] == CompensationCommand(charge_id="charge_1")
 
 
+_ASKED: JsonObject = {"amount": 12.0, "currency": "usd"}
+_ASKED_IN_ONE = cast(JsonObject, {"price": {"value": "12.00", "currency": "usd"}})
+
+
 @pytest.mark.parametrize(
-    ("undo", "receipt"),
+    ("undo", "arguments", "receipt"),
     [
-        (CompensationCommand, {"provider_reference": "no charge_id"}),
-        (PartialRefund, {"charged": 5}),
+        (CompensationCommand, {"amount": 7}, {"provider_reference": "no charge_id"}),
+        (PartialRefund, {"amount": 7}, {"charged": 5}),
+        (CompensationCommand, {"charge_id": "ch_1"}, {"charge_id": 2}),
+        (RefundInDollars, _ASKED, {"amount": 10.0, "currency": "EUR"}),
+        (RefundOfPrice, _ASKED_IN_ONE, {"price": {"value": "10.00", "currency": "EUR"}}),
+        (RefundInDollars, _ASKED, {"amount": {"value": "10.00", "currency": "USD"}}),
+        (RefundInDollars, _ASKED, {"amount": None}),
+        (RefundInDollars, _ASKED, {"amount": True}),
+        (RefundInDollars, _ASKED, {"amount": "NaN"}),
+        (Command, {"amount": 1200}, {"amount": "12.00"}),
+        (Command, {"amount": 1200}, {"amount": -1200}),
     ],
-    ids=["a field is missing", "a rule about two fields is broken"],
+    ids=[
+        "a field is missing",
+        "a rule about two fields is broken",
+        "another charge than the step named",
+        "another currency",
+        "another currency, inside the price",
+        "an amount in a shape of its own",
+        "no amount",
+        "yes instead of an amount",
+        "not a number",
+        "dollars for an undo that takes cents",
+        "an amount below zero",
+    ],
 )
 async def test_compensation_fails_closed_when_it_cannot_be_filled_in(
-    undo: type[BaseModel], receipt: JsonObject
+    undo: type[BaseModel], arguments: JsonObject, receipt: JsonObject
 ) -> None:
     adapter = CompensationAdapter()
     registry = _compensation_registry(adapter, undo)
@@ -618,7 +658,7 @@ async def test_compensation_fails_closed_when_it_cannot_be_filled_in(
     request = CompensationActivityRequest(
         identity=_identity(Direction.COMPENSATION),
         tool_name="refund",
-        arguments={"amount": 7},
+        arguments=arguments,
         compensates_operation_id=_identity(Direction.FORWARD).operation_id,
         forward_receipt=receipt,
     )
@@ -632,12 +672,8 @@ async def test_compensation_fails_closed_when_it_cannot_be_filled_in(
 
 @pytest.mark.parametrize(
     ("receipt", "charge_id"),
-    [
-        ({"charge_id": "ch_2"}, "ch_2"),
-        ({"charge_id": 2}, "ch_1"),
-        ({}, "ch_1"),
-    ],
-    ids=["the provider's word counts", "a value the undo cannot read", "an empty receipt"],
+    [({"charge_id": "ch_2"}, "ch_2"), ({}, "ch_1")],
+    ids=["the provider's word counts", "an empty receipt"],
 )
 async def test_a_receipt_that_differs_from_the_arguments_does_not_stop_an_undo(
     receipt: JsonObject, charge_id: str
@@ -661,25 +697,37 @@ async def test_a_receipt_that_differs_from_the_arguments_does_not_stop_an_undo(
 
 
 _LONG_LETTER = ["x" * 16_000] * 3
+_TEN_BACK_FOR_PAY_1 = RefundOfAnotherApi.model_validate({"refundAmount": "10.00", "id": "pay_1"})
 
 
 @pytest.mark.parametrize(
     ("arguments", "receipt", "command"),
     [
         (
-            {"amount": "12.00", "currency": "usd"},
-            {"amount": "10.00", "currency": "USD"},
-            RefundInDollars(amount="10.00", currency="usd"),
+            _ASKED,
+            {"amount": "15.00", "currency": "USD"},
+            RefundInDollars(amount=15.0, currency="usd"),
+        ),
+        ({"amount": 1200}, {"amount": "1000"}, Command(amount=1000)),
+        (
+            _ASKED_IN_ONE,
+            {"price": {"value": "10.00", "currency": "USD"}},
+            RefundOfPrice(price=Price(value="10.00", currency="usd")),
         ),
         (
             {"refundAmount": "12.00"},
-            {"refundAmount": "10.00"},
-            RefundOfAnotherApi(refundAmount="10.00"),
+            {"refundAmount": "10.00", "paymentId": "pay_1"},
+            _TEN_BACK_FOR_PAY_1,
+        ),
+        (
+            {"amount": "12.00", "payment": "pay_0"},
+            {"amount": "10.00", "payment": "pay_1"},
+            _TEN_BACK_FOR_PAY_1,
         ),
         (
             {"amount": "12.00"},
-            {"amount": "10.00"},
-            RefundOfAnotherApi(refundAmount="10.00"),
+            {"refundAmount": "10.00", "id": "pay_1"},
+            _TEN_BACK_FOR_PAY_1,
         ),
         (
             {"sent": _LONG_LETTER},
@@ -688,9 +736,12 @@ _LONG_LETTER = ["x" * 16_000] * 3
         ),
     ],
     ids=[
-        "a value it cannot read",
+        "a number written as text, and a currency in capitals",
+        "whole cents written as text",
+        "amount and currency in one object",
         "a field's name in JSON",
         "a field's name in Python",
+        "the step uses Python's name, the provider JSON's",
         "too long for one receipt",
     ],
 )

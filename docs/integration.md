@@ -228,11 +228,16 @@ crash.
 **3. Return what the undo needs,** such as the payment reference:
 `EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets this result exactly as you
 return it, together with the step's inputs. Where both have the same field, the result counts: if you
-asked for 12.00 and the service took 10.00, 10.00 is refunded. Only a value that the undo can't read,
-such as `USD` where it takes `usd`, comes from the inputs.
+asked for 12.00 and the service took 10.00, 10.00 is refunded. The result may also say `"10.00"` as
+text, or `USD` for the `usd` you sent. If the undo can't use what it says, for example euros where it
+takes only dollars, nothing is sent and a person decides.
 
 Never return a password, a key, or a card number. The result stays in Temporal's history. The AI can
 read long numbers in it, and so can the company that runs the AI.
+
+Keep it small. A result may have 64 KB and 4,096 values in all, 16 KB in one text, 256 entries in one
+list or object, and 16 levels. A bigger one counts as an error, although the customer has paid: the
+step is sent once more, and it isn't undone. You have to put that right by hand.
 
 This is how `main` works. Version 0.2.0 cleans the result first, so there:
 

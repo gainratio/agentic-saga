@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TypeAliasType, get_args
 
 from agentic_saga import SagaWorkflowInput, temporal
+from agentic_saga.contracts import common
 from agentic_saga.contracts.outcomes import EffectOutcome, ReconciliationOutcome
 from agentic_saga.temporal import workflow
 
@@ -79,6 +80,19 @@ def test_integration_guide_names_every_answer_a_step_can_give() -> None:
 
     assert len(answers) == 9
     assert [name for name in answers if f"`{name}" not in guide] == []
+
+
+def test_integration_guide_names_the_limits_of_a_receipt() -> None:
+    assert (common._MAX_JSON_ENCODED_BYTES, common._MAX_JSON_NODES) == (64 * 1024, 4_096)
+    assert (common._MAX_JSON_STRING_BYTES, common._MAX_JSON_CONTAINER_ITEMS) == (16 * 1024, 256)
+    assert common._MAX_JSON_DEPTH == 16
+
+    limits = (
+        "64 KB and 4,096 values in all, 16 KB in one text, 256 entries in one list or object, "
+        "and 16 levels"
+    )
+    assert limits in _normalized("docs/integration.md")
+    assert limits in _normalized("CHANGELOG.md")
 
 
 def _answers(outcome: TypeAliasType) -> tuple[str, ...]:
