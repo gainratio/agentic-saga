@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
-from datetime import timedelta
+from collections.abc import Callable
 from typing import cast
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
@@ -19,15 +17,10 @@ with workflow.unsafe.imports_passed_through():
         AgentDecisionObservation,
         AgentDecisionRequest,
         AgentDecisionResult,
-        CompensationActivityRequest,
-        CompensationActivityResult,
         ForwardActivityRequest,
-        ForwardActivityResult,
         HumanCompensationResolution,
         HumanResolutionVerificationRequest,
         HumanResolutionVerificationResult,
-        ReconciliationActivityRequest,
-        ReconciliationActivityResult,
         SagaWorkflowInput,
         ToolActivityRequest,
         ToolActivityResult,
@@ -36,21 +29,19 @@ with workflow.unsafe.imports_passed_through():
         WorkflowState,
         WorkflowTool,
     )
+    from agentic_saga.temporal.delivery import (
+        BUSINESS_TOOL_ACTIVITY,
+        Delivery,
+        asks_first,
+        is_cancelled,
+        operation_details,
+    )
     from agentic_saga.temporal.journal import CompensationJournal
+    from agentic_saga.temporal.patience import ONE_TRY, patient_retry
 
 AGENT_DECISION_ACTIVITY = "agentic_saga.decide"
-BUSINESS_TOOL_ACTIVITY = "agentic_saga.execute_tool"
-RECONCILIATION_ACTIVITY = "agentic_saga.reconcile"
 HUMAN_RESOLUTION_ACTIVITY = "agentic_saga.verify_human_resolution"
 LIMITS_TOO_HIGH = "LimitsTooHigh"
-PROVIDER_BUSY = "provider_busy"
-# The waits between two tries: 1, 2, 4 ... seconds, then a minute each. A minute is soon enough for
-# a person waiting for an order, and no burden on a service that is just getting back up.
-_FIRST_WAIT_SECONDS = 1
-_WAITS_GROW_BY = 2
-_LONGEST_WAIT_SECONDS = 60
-_ONE_TRY = RetryPolicy(maximum_attempts=1)
-_TOOL_RETRY = RetryPolicy(maximum_attempts=2)
 # What 0.3.0 does differently. A run that already went the old way must replay that way, and
 # Temporal tells the two apart by these names.
 _FINISHED_WORK_STANDS = "finished-work-stands"  # It was undone when the agent went silent.
@@ -65,7 +56,8 @@ class AgenticSagaWorkflow:
         self._input: SagaWorkflowInput | None = None
         self._state_value: WorkflowState | None = None
         self._journal = CompensationJournal()
-        self._human_resolved = False
+        self._waiting_for: ToolActivityRequest | None = None
+        self._last_decision: HumanCompensationResolution | None = None
         self._successful_tools: set[str] = set()
         self._fresh_proofs: set[str] = set()
         self._tool_calls: dict[str, int] = {}
@@ -77,11 +69,13 @@ class AgenticSagaWorkflow:
         state = await self._run_turns(saga.max_agent_turns)
         # Somebody whose approval came too late still gets told so before the run closes.
         if not workflow.all_handlers_finished() and workflow.patched(_LATE_ANSWERS_ARE_TOLD):
-            await workflow.wait_condition(workflow.all_handlers_finished)
+            await _until(workflow.all_handlers_finished)
         return state
 
     async def _run_turns(self, limit: int) -> WorkflowState:
         for _ in range(limit):
+            if is_cancelled():
+                return await self._stop("cancelled")
             terminal = await self._run_turn()
             if terminal is not None:
                 return terminal
@@ -97,8 +91,18 @@ class AgenticSagaWorkflow:
             return await self._stop(error)
         if isinstance(proposal, Finish):
             return await self._finish(proposal)
-        result = await self._run_forward(cast(ToolCall, proposal))
-        return None if result.outcome == "succeeded" else await self._handle_forward_stop(result)
+        return await self._after(await self._run_step(cast(ToolCall, proposal)))
+
+    async def _after(self, step: ToolActivityResult) -> WorkflowState | None:
+        """Go on when the step is done. If it failed or a person gave it up, undo everything."""
+        if step.outcome == "unresolved":
+            return await self._close_as_before(cast(str, step.reason_code))
+        if step.outcome == "failed" or self._was_given_up():
+            return await self._undo_everything()
+        return None
+
+    def _was_given_up(self) -> bool:
+        return self._last_decision is not None and self._last_decision.decision == "give_up"
 
     async def _decide_or_none(self) -> Finish | ToolCall | object | None:
         try:
@@ -117,27 +121,18 @@ class AgenticSagaWorkflow:
     async def resolve_compensation(self, resolution: HumanCompensationResolution) -> WorkflowState:
         verification = await self._verify_human_resolution(resolution)
         if not verification.verified:
-            raise ApplicationError(
-                "human resolution authorization was rejected",
-                type="HumanResolutionRejected",
-                non_retryable=True,
-            )
+            raise _refusal("human resolution authorization was rejected", "HumanResolutionRejected")
         self.validate_resolution(resolution)  # Somebody else may have answered during the check.
-        self._journal = self._journal.resolve_unresolved(
-            resolution.operation_id, resolution.receipt
-        )
-        self._state_value = self._resumed_state(resolution, verification)
-        self._human_resolved = True
+        self._resume(resolution, verification)
         return self._state()
 
     @resolve_compensation.validator
     def validate_resolution(self, resolution: HumanCompensationResolution) -> None:
-        if self._state().status is not SagaStatus.HUMAN_REQUIRED:
+        if self._waiting_for is None:
             raise _refusal("This run is not waiting for a person.")
         if resolution.based_on_event_seq != len(self._state().events):
             raise _refusal("The run has moved on. Read its state again before you decide.")
-        if not self._journal.can_resolve(resolution.operation_id):
-            raise _refusal("The run is not waiting for a decision on this operation.")
+        _require_fitting(resolution, self._waiting_for)
 
     def _start(self, saga: SagaWorkflowInput) -> None:
         self._input = saga
@@ -162,15 +157,25 @@ class AgenticSagaWorkflow:
     async def _decide(self) -> Finish | ToolCall | object:
         request = self._decision_request()
         self._agent_calls += 1
-        result = await workflow.execute_activity(
-            AGENT_DECISION_ACTIVITY,
-            request,
-            result_type=AgentDecisionResult,
-            start_to_close_timeout=self._call_limit(),
-            retry_policy=self._patient_retry(),
-            activity_id=f"agent-decision-{request.saga_seq}",
+        name = f"agent-decision-{request.saga_seq}"
+        result = await self._ask_patiently(
+            AGENT_DECISION_ACTIVITY, request, AgentDecisionResult, name
         )
-        return cast(AgentDecisionResult, result).proposal
+        return result.proposal
+
+    async def _ask_patiently[ResultT](
+        self, activity: str, request: object, returns: type[ResultT], name: str
+    ) -> ResultT:
+        """Call an Activity that changes nothing, so that asking twice is harmless."""
+        result = await workflow.execute_activity(
+            activity,
+            request,
+            result_type=returns,
+            start_to_close_timeout=self._saga().call_limit(),
+            retry_policy=patient_retry(self._saga().patience_seconds),
+            activity_id=name,
+        )
+        return cast(ResultT, result)
 
     def _decision_request(self) -> AgentDecisionRequest:
         saga = self._saga()
@@ -223,19 +228,26 @@ class AgenticSagaWorkflow:
         )
         self._record_event("agent_decision", details)
 
-    async def _run_forward(self, proposal: ToolCall) -> ToolActivityResult:
+    async def _run_step(self, proposal: ToolCall) -> ToolActivityResult:
         tool = self._required_tool(proposal.tool_name)
         self._tool_calls[tool.name] = self._tool_calls.get(tool.name, 0) + 1
-        request = self._forward_request(proposal, tool)
-        result = await self._forward_activity_or_none(request)
-        if result is None:
-            return await self._recover_forward_activity_error(request, tool)
-        result = _normalize_proof_result(tool, result)
-        if result.outcome == "unresolved":
-            self._append_forward_event(request, result, tool)
-            return await self._reconcile_forward(request, tool)
-        self._record_forward_result(request, result, tool)
+        step = self._forward_request(proposal, tool)
+        request = ToolActivityRequest(forward=step)
+        result = await (self._read(tool, request) if request.is_read() else self._settle(request))
+        if result.receipt is not None:
+            self._record_done(tool, step, result.receipt)
         return result
+
+    def _record_done(
+        self, tool: WorkflowTool, step: ForwardActivityRequest, receipt: JsonObject
+    ) -> None:
+        self._successful_tools.add(tool.name)
+        if tool.kind == "effect":
+            self._fresh_proofs.clear()
+            self._journal = self._journal.record_forward(step, receipt)
+            self._sync_compensations()
+        elif tool.proof_for_success:
+            self._fresh_proofs.add(tool.name)
 
     def _forward_request(self, proposal: ToolCall, tool: WorkflowTool) -> ForwardActivityRequest:
         return ForwardActivityRequest(
@@ -246,112 +258,88 @@ class AgenticSagaWorkflow:
             declared_compensation_tool=tool.compensation_tool,
         )
 
-    async def _forward_activity_or_none(
-        self, request: ForwardActivityRequest
-    ) -> ToolActivityResult | None:
+    async def _read(self, tool: WorkflowTool, request: ToolActivityRequest) -> ToolActivityResult:
+        name = request.identity().operation_id
         try:
-            return await self._execute_tool(ToolActivityRequest(forward=request))
-        except ActivityError:
-            return None
-
-    async def _recover_forward_activity_error(
-        self, request: ForwardActivityRequest, tool: WorkflowTool
-    ) -> ToolActivityResult:
-        if tool.kind == "read":
-            result = ToolActivityResult.failed("read_activity_failed")
-            self._record_forward_result(request, result, tool)
-            return result
-        unknown = ToolActivityResult.unresolved("forward_activity_failed")
-        self._append_forward_event(request, unknown, tool)
-        return await self._reconcile_forward(request, tool)
-
-    def _record_forward_result(
-        self,
-        request: ForwardActivityRequest,
-        result: ToolActivityResult,
-        tool: WorkflowTool,
-    ) -> None:
-        self._record_forward_evidence(request, result, tool)
-        self._append_forward_event(request, result, tool)
-
-    def _record_forward_evidence(
-        self,
-        request: ForwardActivityRequest,
-        result: ToolActivityResult,
-        tool: WorkflowTool,
-    ) -> None:
-        if result.outcome == "succeeded" and result.receipt is not None:
-            self._record_proof(tool, result.receipt)
-            self._successful_tools.add(tool.name)
-        if _creates_obligation(tool, result):
-            typed = ForwardActivityResult.succeeded(cast(JsonObject, result.receipt))
-            self._journal = self._journal.record_forward_success(
-                request=request,
-                result=typed,
-                compensation_tool=cast(str, tool.compensation_tool),
-                compensation_arguments=request.arguments,
+            result = await self._ask_patiently(
+                BUSINESS_TOOL_ACTIVITY, request, ToolActivityResult, name
             )
-
-    def _record_proof(self, tool: WorkflowTool, receipt: JsonObject) -> None:
-        if tool.kind == "effect":
-            self._fresh_proofs.clear()
-            return
-        if tool.proof_for_success and receipt.get("verified") is True:
-            self._fresh_proofs.add(tool.name)
-        elif tool.proof_for_success:
-            self._fresh_proofs.discard(tool.name)
-
-    async def _reconcile_forward(
-        self, forward: ForwardActivityRequest, tool: WorkflowTool
-    ) -> ToolActivityResult:
-        request = _reconciliation_request(forward)
-        try:
-            result = await self._execute_reconciliation(request)
         except ActivityError:
-            return ToolActivityResult.unresolved("reconciliation_activity_failed")
-        self._append_reconciliation_event(request, result)
-        translated = _reconciled_tool_result(result)
-        if translated.outcome == "succeeded":
-            self._record_forward_evidence(forward, translated, tool)
-            self._sync_compensations()
-        return translated
+            result = ToolActivityResult.failed("read_activity_failed")
+        result = _normalize_proof_result(tool, result)
+        self._record_event("forward_result", _read_details(tool, request, result))
+        return result
 
-    async def _handle_forward_stop(self, result: ToolActivityResult) -> WorkflowState:
-        if result.outcome == "unresolved":
-            return await self._unwind_before_human(cast(str, result.reason_code))
-        if not self._journal.entries:
-            return self._set_status(SagaStatus.ABORTED_CLEAN)
-        return await self._compensate()
+    async def _settle(self, request: ToolActivityRequest) -> ToolActivityResult:
+        """Get a step or an undo over with. Where the provider can't help, a person decides."""
+        delivery = Delivery(request, self._saga(), self._record_event)
+        result = await delivery.run()
+        while _needs_a_person(request, result):
+            self._ask_a_person(request, result)
+            await _until(lambda: self._waiting_for is None)
+            result = await delivery.follow(cast(HumanCompensationResolution, self._last_decision))
+        return result
+
+    def _ask_a_person(self, request: ToolActivityRequest, result: ToolActivityResult) -> None:
+        if request.compensation is not None:
+            self._journal = self._journal.record_compensation(request.compensation, result)
+            self._sync_compensations()
+        self._waiting_for = request
+        self._set_status(
+            SagaStatus.HUMAN_REQUIRED,
+            result.reason_code,
+            operation_id=request.identity().operation_id,
+            tool_name=request.tool_name(),
+        )
+
+    def _resume(
+        self,
+        resolution: HumanCompensationResolution,
+        verification: HumanResolutionVerificationResult,
+    ) -> None:
+        request = cast(ToolActivityRequest, self._waiting_for)
+        self._waiting_for, self._last_decision = None, resolution
+        decided = {
+            "actor": verification.trusted_actor,
+            "decision": resolution.decision,
+            "operation_id": resolution.operation_id,
+            "public_receipt": resolution.receipt,
+            "tool_name": request.tool_name(),
+        }
+        # This only sounds like a secret. It says which approval it was, so it stays readable.
+        approval = {"authorization_id": verification.authorization_id}
+        details = cast(JsonObject, {**_for_show(cast(JsonObject, decided)), **approval})
+        status = SagaStatus.COMPENSATING if request.is_undo() else SagaStatus.RUNNING
+        self._transition_status(status, None, "human_resolved", details)
 
     async def _stop(self, reason: str) -> WorkflowState:
         """End a run that its agent did not finish. Work that is surely done stands."""
-        stands = self._is_surely_done() and workflow.patched(_FINISHED_WORK_STANDS)
-        if not stands and not self._journal.entries:
-            return self._require_human(reason)
-        self._record_event("guard_rejected", cast(JsonObject, {"reason_code": reason}))
-        if stands:
+        why = "cancelled" if is_cancelled() else reason
+        self._record_event("guard_rejected", cast(JsonObject, {"reason_code": why}))
+        if self._is_surely_done() and workflow.patched(_FINISHED_WORK_STANDS):
             return self._set_status(SagaStatus.SUCCEEDED_VERIFIED)
-        return await self._compensate()
+        return await self._undo_everything()
 
-    async def _compensate(self) -> WorkflowState:
-        await self._run_compensations()
-        self._record_compensation_completed(SagaStatus.COMPENSATED_VERIFIED)
+    async def _undo_everything(self) -> WorkflowState:
+        """End the run with nothing left done."""
+        if not self._journal.entries:
+            return self._set_status(SagaStatus.ABORTED_CLEAN)
+        await self._run_compensations(SagaStatus.COMPENSATED_VERIFIED)
         return self._set_status(SagaStatus.COMPENSATED_VERIFIED)
 
-    async def _unwind_before_human(self, reason: str) -> WorkflowState:
-        if not self._journal.entries:
-            return self._require_human(reason)
-        await self._run_compensations()
-        self._record_compensation_completed(SagaStatus.HUMAN_REQUIRED)
-        return self._require_human(reason)
+    async def _close_as_before(self, reason: str) -> WorkflowState:
+        """End a run like 0.2.0, which undid the other steps and closed when one was unclear."""
+        if self._journal.entries:
+            await self._run_compensations(SagaStatus.HUMAN_REQUIRED)
+        return self._set_status(SagaStatus.HUMAN_REQUIRED, reason)
 
-    async def _run_compensations(self) -> None:
-        self._state_value = self._set_status(SagaStatus.COMPENSATING)
-        while request := self._journal.next_request():
-            result = await self._run_compensation_activity(request)
-            self._record_compensation(request, result)
-            if self._journal.human_required_reason is not None:
-                await self._wait_for_human()
+    async def _run_compensations(self, target: SagaStatus) -> None:
+        self._set_status(SagaStatus.COMPENSATING)
+        while undo := self._journal.next_request():
+            result = await self._settle(ToolActivityRequest(compensation=undo))
+            self._journal = self._journal.record_compensation(undo, result)
+            self._sync_compensations()
+        self._record_compensation_completed(target)
 
     def _record_compensation_completed(self, target: SagaStatus) -> None:
         # Records only what the loop above established: every journaled compensation
@@ -371,100 +359,21 @@ class AgenticSagaWorkflow:
         )
         self._record_event("compensation_completed", details)
 
-    async def _run_compensation_activity(
-        self, request: CompensationActivityRequest
-    ) -> ToolActivityResult:
-        try:
-            result = await self._execute_tool(ToolActivityRequest(compensation=request))
-        except ActivityError:
-            return await self._reconcile_compensation(request)
-        if result.outcome == "unresolved":
-            return await self._reconcile_compensation(request)
-        return result
-
-    async def _reconcile_compensation(
-        self, compensation: CompensationActivityRequest
-    ) -> ToolActivityResult:
-        request = _compensation_reconciliation_request(compensation)
-        try:
-            result = await self._execute_reconciliation(request)
-        except ActivityError:
-            return ToolActivityResult.unresolved("compensation_reconciliation_failed")
-        self._append_reconciliation_event(request, result)
-        return _reconciled_compensation_result(result)
-
-    def _record_compensation(self, request: object, result: ToolActivityResult) -> None:
-        typed_request = cast("CompensationActivityRequest", request)
-        typed_result = self._compensation_result(result)
-        self._journal = self._journal.record_compensation(typed_request, typed_result)
-        self._append_compensation_event(typed_request, result)
-
-    async def _wait_for_human(self) -> None:
-        reason = cast(str, self._journal.human_required_reason)
-        self._state_value = self._set_status(SagaStatus.HUMAN_REQUIRED, reason)
-        self._human_resolved = False
-        await workflow.wait_condition(lambda: self._human_resolved)
-        self._human_resolved = False
-
-    async def _execute_tool(self, request: ToolActivityRequest) -> ToolActivityResult:
-        """Send one request. While its provider is only busy nothing happened, so send it again."""
-        for wait in _growing_waits(self._saga().patience_seconds):
-            result = await self._send(request)
-            if result.reason_code != PROVIDER_BUSY:
-                return result
-            try:
-                await workflow.sleep(wait, summary=f"{request.tool_name()}: the provider is busy")
-            except asyncio.CancelledError:
-                return result  # Somebody stopped the run. This one did not happen.
-        return await self._send(request)
-
-    async def _send(self, request: ToolActivityRequest) -> ToolActivityResult:
-        result = await workflow.execute_activity(
-            BUSINESS_TOOL_ACTIVITY,
-            request,
-            result_type=ToolActivityResult,
-            start_to_close_timeout=self._call_limit(),
-            retry_policy=self._patient_retry() if request.is_read() else _TOOL_RETRY,
-            activity_id=request.identity().operation_id,
-        )
-        return cast(ToolActivityResult, result)
-
-    async def _execute_reconciliation(
-        self, request: ReconciliationActivityRequest
-    ) -> ReconciliationActivityResult:
-        result = await workflow.execute_activity(
-            RECONCILIATION_ACTIVITY,
-            request,
-            result_type=ReconciliationActivityResult,
-            start_to_close_timeout=self._call_limit(),
-            retry_policy=_ONE_TRY,
-            activity_id=f"reconcile-{request.correlation_id}",
-        )
-        return cast(ReconciliationActivityResult, result)
-
     async def _verify_human_resolution(
         self, resolution: HumanCompensationResolution
     ) -> HumanResolutionVerificationResult:
         request = _human_verification_request(self._state(), resolution)
         try:
-            return await self._execute_human_verification(request)
+            result = await workflow.execute_activity(
+                HUMAN_RESOLUTION_ACTIVITY,
+                request,
+                result_type=HumanResolutionVerificationResult,
+                start_to_close_timeout=self._saga().call_limit(),
+                retry_policy=ONE_TRY,
+            )
         except ActivityError:
-            raise ApplicationError(
-                "human resolution verification failed",
-                type="HumanResolutionVerificationFailed",
-                non_retryable=True,
-            ) from None
-
-    async def _execute_human_verification(
-        self, request: HumanResolutionVerificationRequest
-    ) -> HumanResolutionVerificationResult:
-        result = await workflow.execute_activity(
-            HUMAN_RESOLUTION_ACTIVITY,
-            request,
-            result_type=HumanResolutionVerificationResult,
-            start_to_close_timeout=self._call_limit(),
-            retry_policy=_ONE_TRY,
-        )
+            failed = "HumanResolutionVerificationFailed"
+            raise _refusal("human resolution verification failed", failed) from None
         return cast(HumanResolutionVerificationResult, result)
 
     async def _finish(self, proposal: Finish) -> WorkflowState:
@@ -483,73 +392,27 @@ class AgenticSagaWorkflow:
             0,
         )
 
-    def _append_forward_event(
-        self,
-        request: ForwardActivityRequest,
-        result: ToolActivityResult,
-        tool: WorkflowTool,
-    ) -> None:
-        details = _event_details(request, result, tool)
-        self._record_event("forward_result", details)
-        self._sync_compensations()
-
-    def _append_compensation_event(self, request: object, result: ToolActivityResult) -> None:
-        typed = cast("CompensationActivityRequest", request)
-        details = _compensation_event_details(typed, result)
-        self._record_event("compensation_result", details)
-        self._sync_compensations()
-
-    def _append_reconciliation_event(
-        self,
-        request: ReconciliationActivityRequest,
-        result: ReconciliationActivityResult,
-    ) -> None:
-        details = _reconciliation_event_details(request, result)
-        self._record_event("reconciliation_result", details)
-
     def _record_event(self, kind: str, details: JsonObject) -> None:
-        """Write down what happened. The agent and the Flight Recorder read it."""
+        """Write down what happened, for people and the agent. The same again is no news."""
         state = self._state()
         event = _workflow_event(state, kind, _for_show(details), state.status)
-        self._state_value = state.model_copy(update={"events": (*state.events, event)})
+        last = state.events[-1]
+        if (event.kind, event.details) != (last.kind, last.details):
+            self._state_value = state.model_copy(update={"events": (*state.events, event)})
 
     def _sync_compensations(self) -> None:
         self._state_value = self._state().model_copy(
             update={"compensations": self._journal.entries}
         )
 
-    def _resumed_state(
-        self,
-        resolution: HumanCompensationResolution,
-        verification: HumanResolutionVerificationResult,
+    def _set_status(
+        self, status: SagaStatus, reason: str | None = None, **about: str
     ) -> WorkflowState:
-        self._sync_compensations()
-        details = {
-            "actor": verification.trusted_actor,
-            "authorization_id": verification.authorization_id,
-            "operation_id": resolution.operation_id,
-        }
-        return self._transition_status(
-            SagaStatus.COMPENSATING,
-            None,
-            kind="human_resolved",
-            details=cast(JsonObject, details),
-        )
-
-    def _require_human(self, reason: str) -> WorkflowState:
-        return self._set_status(SagaStatus.HUMAN_REQUIRED, reason)
-
-    def _set_status(self, status: SagaStatus, reason: str | None = None) -> WorkflowState:
-        details = cast(JsonObject, {"reason_code": reason, "status": status.value})
-        return self._transition_status(status, reason, kind="status_changed", details=details)
+        details = cast(JsonObject, {"reason_code": reason, "status": status.value, **about})
+        return self._transition_status(status, reason, "status_changed", details)
 
     def _transition_status(
-        self,
-        status: SagaStatus,
-        reason: str | None,
-        *,
-        kind: str,
-        details: JsonObject,
+        self, status: SagaStatus, reason: str | None, kind: str, details: JsonObject
     ) -> WorkflowState:
         state = self._state()
         event = _workflow_event(state, kind, details, status)
@@ -615,42 +478,41 @@ class AgenticSagaWorkflow:
             raise RuntimeError("workflow state is not initialized")
         return self._state_value
 
-    def _call_limit(self) -> timedelta:
-        return timedelta(seconds=self._saga().call_timeout_seconds)
-
-    def _patient_retry(self) -> RetryPolicy:
-        """Ask again and again: for calls that change nothing, so that asking twice is harmless."""
-        waits = sum(1 for _ in _growing_waits(self._saga().patience_seconds))
-        return RetryPolicy(
-            initial_interval=timedelta(seconds=_FIRST_WAIT_SECONDS),
-            backoff_coefficient=_WAITS_GROW_BY,
-            maximum_interval=timedelta(seconds=_LONGEST_WAIT_SECONDS),
-            maximum_attempts=1 + waits,
-        )
-
     def _saga(self) -> SagaWorkflowInput:
         if self._input is None:
             raise RuntimeError("workflow input is not initialized")
         return self._input
 
-    @staticmethod
-    def _compensation_result(result: ToolActivityResult) -> CompensationActivityResult:
-        if result.outcome == "succeeded" and result.receipt is not None:
-            return CompensationActivityResult.succeeded(result.receipt)
-        return CompensationActivityResult.unresolved(cast(str, result.reason_code))
+
+async def _until(condition: Callable[[], bool]) -> None:
+    """Wait for it, also when somebody cancels the run meanwhile. 0.2.0 closed the run then."""
+    while not condition():
+        try:
+            await workflow.wait_condition(condition)
+        except asyncio.CancelledError:
+            if not asks_first():
+                raise
 
 
-def _growing_waits(patience_seconds: int) -> Iterator[int]:
-    """Yield one wait after the other until they fill the patience."""
-    waited, wait = 0, _FIRST_WAIT_SECONDS
-    while waited < patience_seconds:
-        yield wait
-        waited += wait
-        wait = min(_WAITS_GROW_BY * wait, _LONGEST_WAIT_SECONDS)
+def _needs_a_person(request: ToolActivityRequest, result: ToolActivityResult) -> bool:
+    """An undo has to get done. About a step it is enough to know. 0.2.0 didn't insist on that."""
+    if request.is_undo():
+        return result.outcome != "succeeded"
+    return result.outcome == "unresolved" and asks_first()
 
 
-def _refusal(message: str) -> ApplicationError:
-    return ApplicationError(message, type="HumanResolutionStale", non_retryable=True)
+def _require_fitting(
+    resolution: HumanCompensationResolution, waiting_for: ToolActivityRequest
+) -> None:
+    if resolution.operation_id != waiting_for.identity().operation_id:
+        raise _refusal("The run is not waiting for a decision on this operation.")
+    if resolution.decision == "give_up" and waiting_for.is_undo():
+        message = "An undo can't be given up: the step it undoes did happen."
+        raise _refusal(message, "HumanResolutionRejected")
+
+
+def _refusal(message: str, kind: str = "HumanResolutionStale") -> ApplicationError:
+    return ApplicationError(message, type=kind, non_retryable=True)
 
 
 def _for_show(details: JsonObject) -> JsonObject:
@@ -662,48 +524,15 @@ def _for_show(details: JsonObject) -> JsonObject:
         return cast(JsonObject, {**details, **left_out})
 
 
-def _event_details(
-    request: ForwardActivityRequest,
-    result: ToolActivityResult,
-    tool: WorkflowTool,
+def _read_details(
+    tool: WorkflowTool, request: ToolActivityRequest, result: ToolActivityResult
 ) -> JsonObject:
-    details = cast(
-        JsonObject,
-        {
-            "arguments": request.arguments,
-            "operation_id": request.identity.operation_id,
-            "outcome": result.outcome,
-            "proof_for_success": tool.proof_for_success,
-            "public_receipt": result.receipt,
-            "reason_code": result.reason_code,
-            "semantic_generation": request.identity.semantic_generation,
-            "step_instance_id": request.identity.step_instance_id,
-            "tool_name": request.tool_name,
-            "verified": _receipt_verified(result.receipt),
-        },
-    )
-    if tool.kind == "read":
-        return cast(JsonObject, {**details, "declared_kind": "read"})
-    return details
-
-
-def _compensation_event_details(
-    request: CompensationActivityRequest, result: ToolActivityResult
-) -> JsonObject:
-    return cast(
-        JsonObject,
-        {
-            "arguments": request.arguments,
-            "compensates_operation_id": request.compensates_operation_id,
-            "operation_id": request.identity.operation_id,
-            "outcome": result.outcome,
-            "public_receipt": result.receipt,
-            "reason_code": result.reason_code,
-            "semantic_generation": request.identity.semantic_generation,
-            "step_instance_id": request.identity.step_instance_id,
-            "tool_name": request.tool_name,
-        },
-    )
+    about = {
+        "declared_kind": "read",
+        "proof_for_success": tool.proof_for_success,
+        "verified": _receipt_verified(result.receipt),
+    }
+    return cast(JsonObject, {**operation_details(request, result), **about})
 
 
 def _workflow_event(
@@ -744,97 +573,6 @@ def _normalize_proof_result(tool: WorkflowTool, result: ToolActivityResult) -> T
     return result
 
 
-def _creates_obligation(tool: WorkflowTool, result: ToolActivityResult) -> bool:
-    return (
-        tool.kind == "effect"
-        and tool.compensation_tool is not None
-        and result.outcome == "succeeded"
-        and result.receipt is not None
-    )
-
-
-def _reconciliation_request(
-    forward: ForwardActivityRequest,
-) -> ReconciliationActivityRequest:
-    return ReconciliationActivityRequest(
-        forward_identity=forward.identity,
-        tool_name=forward.tool_name,
-        arguments=forward.arguments,
-        correlation_id=forward.identity.operation_id,
-        declared_kind=forward.declared_kind,
-        declared_compensation_tool=forward.declared_compensation_tool,
-    )
-
-
-def _compensation_reconciliation_request(
-    compensation: CompensationActivityRequest,
-) -> ReconciliationActivityRequest:
-    identity = compensation.identity
-    forward = ActivityIdentity.create(
-        identity.saga_id,
-        identity.step_instance_id,
-        Direction.FORWARD,
-        identity.semantic_generation,
-    )
-    return ReconciliationActivityRequest(
-        forward_identity=forward,
-        tool_name=compensation.tool_name,
-        arguments=compensation.arguments,
-        correlation_id=compensation.identity.operation_id,
-        declared_kind="effect",
-        declared_compensation_tool=compensation.tool_name,
-        compensation=compensation,
-    )
-
-
-def _reconciled_tool_result(result: ReconciliationActivityResult) -> ToolActivityResult:
-    if result.outcome == "confirmed_effect":
-        return ToolActivityResult.succeeded(cast(JsonObject, result.receipt))
-    if result.outcome == "confirmed_no_effect":
-        return ToolActivityResult.failed(cast(str, result.reason_code))
-    return ToolActivityResult.unresolved(cast(str, result.reason_code))
-
-
-def _reconciled_compensation_result(
-    result: ReconciliationActivityResult,
-) -> ToolActivityResult:
-    if result.outcome == "confirmed_effect":
-        return ToolActivityResult.succeeded(cast(JsonObject, result.receipt))
-    return ToolActivityResult.unresolved(cast(str, result.reason_code))
-
-
-def _reconciliation_event_details(
-    request: ReconciliationActivityRequest,
-    result: ReconciliationActivityResult,
-) -> JsonObject:
-    return cast(
-        JsonObject,
-        {
-            "arguments": request.arguments,
-            "compensates_operation_id": _reconciled_forward_operation(request),
-            "correlation_id": request.correlation_id,
-            "direction": _reconciliation_direction(request),
-            "operation_id": request.forward_identity.operation_id,
-            "outcome": result.outcome,
-            "public_receipt": result.receipt,
-            "reason_code": result.reason_code,
-            "semantic_generation": request.forward_identity.semantic_generation,
-            "step_instance_id": request.forward_identity.step_instance_id,
-            "tool_name": request.tool_name,
-        },
-    )
-
-
-def _reconciliation_direction(request: ReconciliationActivityRequest) -> str:
-    return "compensation" if request.compensation is not None else "forward"
-
-
-def _reconciled_forward_operation(request: ReconciliationActivityRequest) -> str | None:
-    if request.compensation is None:
-        return None
-    return request.compensation.compensates_operation_id
-
-
 def _human_verification_request(
     state: WorkflowState,
     resolution: HumanCompensationResolution,
@@ -844,5 +582,6 @@ def _human_verification_request(
         operation_id=resolution.operation_id,
         based_on_event_seq=resolution.based_on_event_seq,
         authorization_reference=resolution.authorization_reference,
+        decision=resolution.decision,
         receipt=resolution.receipt,
     )

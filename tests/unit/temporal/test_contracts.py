@@ -14,13 +14,11 @@ from agentic_saga.temporal.contracts import (
     AgentDecisionObservation,
     AgentDecisionResult,
     CompensationActivityRequest,
-    CompensationActivityResult,
     CompensationRecord,
     ForwardActivityRequest,
-    ForwardActivityResult,
     HumanCompensationResolution,
+    HumanDecision,
     HumanResolutionVerificationResult,
-    ReconciliationActivityRequest,
     ReconciliationActivityResult,
     SagaWorkflowInput,
     ToolActivityRequest,
@@ -78,13 +76,13 @@ def test_activity_contracts_round_trip_as_strict_json() -> None:
         declared_kind="effect",
         declared_compensation_tool="release_inventory",
     )
-    result = ForwardActivityResult.succeeded({"reservation_id": "res_1"})
+    result = ToolActivityResult.succeeded({"reservation_id": "res_1"})
 
     encoded_request = request.model_dump_json()
     encoded_result = result.model_dump_json()
 
     assert ForwardActivityRequest.model_validate_json(encoded_request) == request
-    assert ForwardActivityResult.model_validate_json(encoded_result) == result
+    assert ToolActivityResult.model_validate_json(encoded_result) == result
     assert (
         json.loads(encoded_request)["identity"]["idempotency_key"] == request.identity.operation_id
     )
@@ -141,11 +139,11 @@ def test_an_undo_can_be_asked_for_with_an_empty_receipt() -> None:
 
 def test_result_contracts_fail_closed_on_ambiguous_shapes() -> None:
     with pytest.raises(ValidationError):
-        ForwardActivityResult(outcome="succeeded", receipt=None, reason_code=None)
+        ToolActivityResult(outcome="succeeded", receipt=None, reason_code=None)
     with pytest.raises(ValidationError):
-        CompensationActivityResult(outcome="unresolved", receipt={}, reason_code="timeout")
+        ToolActivityResult(outcome="unresolved", receipt={}, reason_code="timeout")
     with pytest.raises(ValidationError):
-        CompensationActivityResult(outcome="unresolved", receipt=None, reason_code=None)
+        ToolActivityResult(outcome="unresolved", receipt=None, reason_code=None)
 
 
 def test_compensation_request_rejects_wrong_direction_and_target() -> None:
@@ -286,75 +284,6 @@ def test_workflow_tool_requires_kind_consistent_compensation(
 ) -> None:
     with pytest.raises(ValidationError, match="tool kind"):
         WorkflowTool.model_validate(tool)
-
-
-def test_reconciliation_request_accepts_only_forward_safe_correlation() -> None:
-    forward = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.FORWARD, 0)
-    request = ReconciliationActivityRequest(
-        forward_identity=forward,
-        tool_name="charge",
-        arguments={"order_id": "order_1"},
-        correlation_id=forward.operation_id,
-        declared_kind="effect",
-        declared_compensation_tool="refund",
-    )
-    invalid = request.model_dump()
-    invalid["correlation_id"] = "op_" + "1" * 64
-
-    assert request.correlation_id == forward.operation_id
-    with pytest.raises(ValidationError, match="safe correlation"):
-        ReconciliationActivityRequest.model_validate(invalid)
-
-
-def test_reconciliation_request_requires_a_forward_identity() -> None:
-    identity = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.COMPENSATION, 0)
-
-    with pytest.raises(ValidationError, match="requires a forward identity"):
-        ReconciliationActivityRequest(
-            forward_identity=identity,
-            tool_name="charge",
-            arguments={},
-            correlation_id=identity.operation_id,
-            declared_kind="effect",
-            declared_compensation_tool="refund",
-        )
-
-
-def test_compensation_reconciliation_requires_its_causal_forward_operation() -> None:
-    forward = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.FORWARD, 0)
-    other_step = "step_87654321"
-    other_forward = ActivityIdentity.create(SAGA_ID, other_step, Direction.FORWARD, 0)
-    compensation = CompensationActivityRequest(
-        identity=ActivityIdentity.create(SAGA_ID, other_step, Direction.COMPENSATION, 0),
-        tool_name="refund",
-        arguments={},
-        compensates_operation_id=other_forward.operation_id,
-        forward_receipt={"charge_id": "charge_1"},
-    )
-
-    with pytest.raises(ValidationError, match="causal forward operation"):
-        ReconciliationActivityRequest(
-            forward_identity=forward,
-            tool_name="refund",
-            arguments={},
-            correlation_id=compensation.identity.operation_id,
-            declared_kind="effect",
-            declared_compensation_tool="refund",
-            compensation=compensation,
-        )
-
-
-def test_forward_reconciliation_requires_a_reversible_effect_declaration() -> None:
-    forward = ActivityIdentity.create(SAGA_ID, STEP_ID, Direction.FORWARD, 0)
-
-    with pytest.raises(ValidationError, match="declared reversible effect"):
-        ReconciliationActivityRequest(
-            forward_identity=forward,
-            tool_name="lookup",
-            arguments={},
-            correlation_id=forward.operation_id,
-            declared_kind="read",
-        )
 
 
 @pytest.mark.parametrize("outcome", ["pending", "conflict", "unsupported"])
@@ -582,13 +511,26 @@ def test_human_resolution_requires_opaque_authorization_and_keeps_the_receipt() 
     assert HumanCompensationResolution.model_validate(values).receipt == values["receipt"]
 
 
-def test_human_resolution_requires_a_non_empty_receipt() -> None:
-    with pytest.raises(ValidationError, match="requires a receipt"):
+@pytest.mark.parametrize(
+    ("decision", "receipt"),
+    [
+        ("happened", None),
+        ("happened", {}),
+        ("did_not_happen", {"charge_id": "ch_1"}),
+        ("try_again", {"charge_id": "ch_1"}),
+        ("give_up", {"charge_id": "ch_1"}),
+    ],
+)
+def test_a_person_sends_a_receipt_for_what_happened_and_only_for_that(
+    decision: HumanDecision, receipt: JsonObject | None
+) -> None:
+    with pytest.raises(ValidationError, match="requires a receipt for 'happened', and only then"):
         HumanCompensationResolution(
             operation_id="op_" + "1" * 64,
             based_on_event_seq=3,
             authorization_reference="authz_1234567890abcdef",
-            receipt={},
+            decision=decision,
+            receipt=receipt,
         )
 
 

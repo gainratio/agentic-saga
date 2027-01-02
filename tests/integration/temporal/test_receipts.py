@@ -136,9 +136,12 @@ async def _undone(
             shop_step("recall", Order, NothingLeftToShip()),
         )
     )
-    async with shop_temporal() as client, shop_worker(client, "shop", agent, registry):
+    async with (
+        await shop_temporal() as temporal,
+        shop_worker(temporal.client, "shop", agent, registry),
+    ):
         order = shop_order("saga_0000000000000001", order_id=order_id)
-        handle = await start_saga(client, order, task_queue="shop")
+        handle = await start_saga(temporal.client, order, task_queue="shop")
         async with asyncio.timeout(30):
             return await handle.result()
 

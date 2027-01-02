@@ -1,18 +1,20 @@
 """A tiny shop for tests that need the real Activities: two steps, their undos, and a ledger.
 
 The ledger is a file, so a Worker in another process can write to it and then be killed. Run as a
-script, this module is such a Worker. Its agent never answers once the order is paid:
+script, this module is such a Worker. It gets stuck at one place, named last: ``agent`` never
+answers once the order is paid, ``charge`` and ``refund`` do the work and never answer.
 
-    python -m tests.support.shop HOST:PORT TASK_QUEUE LEDGER
+    python -m tests.support.shop HOST:PORT TASK_QUEUE LEDGER agent|charge|refund
 """
 
 from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
@@ -27,6 +29,9 @@ from agentic_saga.contracts.common import Reversibility
 from agentic_saga.contracts.outcomes import (
     EffectConfirmed,
     EffectOutcome,
+    NoEffectConfirmed,
+    ReconcileEffectConfirmed,
+    ReconcileNoEffectConfirmed,
     ReconcileUnsupported,
     ReconciliationOutcome,
 )
@@ -60,6 +65,7 @@ BUDGET = ExecutionBudget(
     turn_limit=5, tool_call_limit=2, elapsed_ms_limit=60_000, token_limit=1_000
 )
 THINKING = "thinking"
+type Lookup = Callable[[datetime], ReconciliationOutcome]
 
 
 class Order(BaseModel):
@@ -95,6 +101,73 @@ class Till(NoLookup):
     async def execute(self, command: Order, context: EffectContext) -> EffectOutcome:
         self.ledger.write(self.name)
         return EffectConfirmed(receipt={"order_id": command.order_id, "by": self.name})
+
+
+@dataclass(frozen=True)
+class StuckTill(Till):
+    """Do the work and never answer. Whether it was done can be looked up in the ledger."""
+
+    stuck: bool = False
+
+    async def execute(self, command: Order, context: EffectContext) -> EffectOutcome:
+        confirmed = await super().execute(command, context)
+        if self.stuck:
+            await asyncio.Event().wait()
+        return confirmed
+
+    async def reconcile(self, command: object, context: ReconcileContext) -> ReconciliationOutcome:
+        if self.name in self.ledger.lines():
+            return ReconcileEffectConfirmed(receipt={"by": self.name})
+        return ReconcileNoEffectConfirmed(reason="not in the ledger")
+
+
+class OutOfStock(NoLookup):
+    async def execute(self, command: Order, context: EffectContext) -> EffectOutcome:
+        return NoEffectConfirmed(reason="out of stock")
+
+
+@dataclass
+class BadProvider:
+    """Take every request for a new one, as a provider does that knows no repeat keys.
+
+    The answers to the first requests get lost: ``lost`` has an entry for each of them, the seconds
+    until its work is done, or ``None`` if it never arrived. Later requests are answered. What was
+    done can be looked up. ``lookups`` holds other answers to the first questions.
+    """
+
+    lost: tuple[int | None, ...] = ()
+    lookups: deque[Lookup] = field(default_factory=deque)
+    requests: list[datetime] = field(default_factory=list)
+    questions: list[datetime] = field(default_factory=list)
+    contexts: list[EffectContext] = field(default_factory=list)
+
+    async def execute(self, command: Order, context: EffectContext) -> EffectOutcome:
+        self.requests.append(activity.info().started_time)
+        self.contexts.append(context)
+        if len(self.requests) <= len(self.lost):
+            raise ConnectionError("the answer got lost")
+        return EffectConfirmed(receipt={"request": len(self.requests)})
+
+    async def reconcile(self, command: Order, context: ReconcileContext) -> ReconciliationOutcome:
+        self.questions.append(activity.info().started_time)
+        if self.lookups:
+            return self.lookups.popleft()(self.questions[-1])
+        done = [number for number, at in self._done_at() if at <= self.questions[-1]]
+        if done:
+            return ReconcileEffectConfirmed(receipt={"request": done[0]})
+        return ReconcileNoEffectConfirmed(reason="nothing found")
+
+    def times_done(self) -> int:
+        """Count how often the work is done in the end: the number on the customer's bill."""
+        return len(self._done_at())
+
+    def _done_at(self) -> list[tuple[int, datetime]]:
+        seconds = (*self.lost, *[0] * len(self.requests))
+        return [
+            (number, came + timedelta(seconds=after))
+            for number, (came, after) in enumerate(zip(self.requests, seconds, strict=False), 1)
+            if after is not None
+        ]
 
 
 @dataclass(frozen=True)
@@ -137,13 +210,9 @@ async def _anyone_may_decide(
     )
 
 
-@asynccontextmanager
-async def shop_temporal() -> AsyncIterator[Client]:
+async def shop_temporal() -> WorkflowEnvironment:
     """Start a Temporal server for one test. It skips waiting times instead of sitting them out."""
-    async with await WorkflowEnvironment.start_time_skipping(
-        data_converter=pydantic_data_converter
-    ) as environment:
-        yield environment.client
+    return await WorkflowEnvironment.start_time_skipping(data_converter=pydantic_data_converter)
 
 
 def shop_worker(
@@ -173,6 +242,7 @@ def shop_order(
     order_id: str = "order_1",
     max_tool_calls: int = BUDGET.tool_call_limit,
     call_timeout_seconds: int = 60,
+    patience_seconds: int = 600,
 ) -> SagaWorkflowInput:
     return SagaWorkflowInput(
         saga_id=saga_id,
@@ -190,6 +260,7 @@ def shop_order(
         max_agent_turns=BUDGET.turn_limit,
         max_tool_calls=max_tool_calls,
         call_timeout_seconds=call_timeout_seconds,
+        patience_seconds=patience_seconds,
         require_terminal_proof=False,
     )
 
@@ -205,12 +276,28 @@ def honest_shop(ledger: Ledger) -> ToolRegistry:
     )
 
 
+def stuck_shop(ledger: Ledger, *, stuck: str, ships: bool) -> ToolRegistry:
+    """Build a shop where the ``stuck`` step does its work and never answers."""
+    shipping = Till("ship", ledger) if ships else OutOfStock()
+    return ToolRegistry(
+        (
+            shop_step(
+                "charge", Order, StuckTill("charge", ledger, stuck == "charge"), undo="refund"
+            ),
+            shop_step("ship", Order, shipping, undo="recall"),
+            shop_step("refund", Order, StuckTill("refund", ledger, stuck == "refund")),
+            shop_step("recall", Order, Till("recall", ledger)),
+        )
+    )
+
+
 def shop_step[CommandT: BaseModel](
     name: str,
     input_model: type[CommandT],
     adapter: EffectAdapter[CommandT],
     *,
     undo: str | None = None,
+    remembers_repeats_for: int | None = None,
 ) -> EffectToolDefinition[CommandT]:
     return EffectToolDefinition(
         name=name,
@@ -219,6 +306,7 @@ def shop_step[CommandT: BaseModel](
         input_model=input_model,
         adapter=adapter,
         capabilities=ToolCapabilities(
+            idempotency_retention_seconds=remembers_repeats_for,
             reconciliation_supported=False,
             cancellation_supported=False,
             fencing_supported=False,
@@ -230,10 +318,11 @@ def shop_step[CommandT: BaseModel](
     )
 
 
-async def _serve(target: str, task_queue: str, ledger: str) -> None:
+async def _serve(target: str, task_queue: str, ledger: str, stuck: str) -> None:
     client = await connect_local_client(target)
     book = Ledger(Path(ledger))
-    await shop_worker(client, task_queue, Agent(book, stuck=True), honest_shop(book)).run()
+    shop = stuck_shop(book, stuck=stuck, ships=stuck != "refund")
+    await shop_worker(client, task_queue, Agent(book, stuck=stuck == "agent"), shop).run()
 
 
 if __name__ == "__main__":

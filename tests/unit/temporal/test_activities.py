@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import Literal, Self, cast
 
 import pytest
@@ -10,6 +10,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from temporalio.api.failure.v1 import Failure
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment
 
 from agentic_saga.contracts.actions import AgentProposal, ToolCall
 from agentic_saga.contracts.common import (
@@ -54,7 +55,6 @@ from agentic_saga.temporal.contracts import (
     AgentDecisionRequest,
     CompensationActivityRequest,
     ForwardActivityRequest,
-    ReconciliationActivityRequest,
     ToolActivityRequest,
     ToolCallCount,
     WorkflowEvent,
@@ -235,9 +235,9 @@ class CompensationAdapter:
         return ReconcileUnsupported(reason="unsupported")
 
 
-def _capabilities() -> ToolCapabilities:
+def _capabilities(remembers: int | None = 86_400) -> ToolCapabilities:
     return ToolCapabilities(
-        idempotency_retention_seconds=86_400,
+        idempotency_retention_seconds=remembers,
         reconciliation_supported=True,
         cancellation_supported=False,
         fencing_supported=True,
@@ -250,6 +250,7 @@ def _effect(
     name: str,
     adapter: RecordingEffectAdapter,
     compensation: str | None = None,
+    remembers: int | None = 86_400,
 ) -> EffectToolDefinition[Command]:
     return EffectToolDefinition(
         name=name,
@@ -257,14 +258,15 @@ def _effect(
         command_schema_version="1",
         input_model=Command,
         adapter=adapter,
-        capabilities=_capabilities(),
+        capabilities=_capabilities(remembers),
         compensate_with=compensation,
     )
 
 
-def _registry(adapter: RecordingEffectAdapter) -> ToolRegistry:
+def _registry(adapter: RecordingEffectAdapter, remembers: int | None = 86_400) -> ToolRegistry:
     read = ReadToolDefinition("lookup", Command, ReadResult, ReadAdapter())
-    return ToolRegistry((read, _effect("charge", adapter, "refund"), _effect("refund", adapter)))
+    charge = _effect("charge", adapter, "refund", remembers)
+    return ToolRegistry((read, charge, _effect("refund", adapter)))
 
 
 def _compensation_registry(
@@ -334,6 +336,31 @@ def _forward(name: str = "charge") -> ToolActivityRequest:
         declared_compensation_tool=None if kind == "read" else "refund",
     )
     return ToolActivityRequest(forward=request)
+
+
+_FIRST_SENT = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+
+async def _in_an_activity[ResultT](
+    call: Callable[[ToolActivityRequest], Awaitable[ResultT]],
+    request: ToolActivityRequest,
+    *,
+    seconds_later: int = 1,
+    attempt: int = 1,
+) -> ResultT:
+    """Call it as Temporal does, at some time after the first request, with a limit of a minute."""
+    environment = ActivityEnvironment()
+    environment.info = replace(
+        environment.info,
+        attempt=attempt,
+        started_time=_FIRST_SENT + timedelta(seconds=seconds_later),
+        start_to_close_timeout=timedelta(seconds=60),
+    )
+    return await environment.run(call, request)
+
+
+def _in_doubt(request: ToolActivityRequest) -> ToolActivityRequest:
+    return request.model_copy(update={"delivery_attempt": 2, "unproven_since": _FIRST_SENT})
 
 
 def _serialized_failure(error: BaseException) -> Failure:
@@ -775,6 +802,11 @@ async def test_an_undo_is_filled_in_field_by_field(
             "provider_confirmed_no_effect",
         ),
         (
+            ReconcileNoEffectConfirmed(reason="refused", final=True),
+            "confirmed_no_effect",
+            "provider_confirmed_no_effect",
+        ),
+        (
             ReconcilePending(correlation="pending", check_after=datetime(2026, 1, 1, tzinfo=UTC)),
             "pending",
             "provider_pending",
@@ -792,41 +824,121 @@ async def test_reconciliation_maps_every_provider_outcome(
 ) -> None:
     adapter = RecordingEffectAdapter(outcome)
     activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
-    identity = _identity(Direction.FORWARD)
-    request = ReconciliationActivityRequest(
-        forward_identity=identity,
-        tool_name="charge",
-        arguments={"amount": 7},
-        correlation_id=identity.operation_id,
-        declared_kind="effect",
-        declared_compensation_tool="refund",
-    )
 
-    result = await activities.reconcile(request)
+    result = await activities.reconcile(_forward())
 
     context = adapter.reconciliations[0][1]
     assert result.outcome == expected
     assert result.reason_code == reason
     assert result.receipt == getattr(outcome, "receipt", None)
-    assert context.operation_id == identity.operation_id
+    assert result.final == getattr(outcome, "final", False)
+    assert result.check_after == getattr(outcome, "check_after", None)
+    assert context.operation_id == _identity(Direction.FORWARD).operation_id
+
+
+async def test_a_question_about_an_undo_comes_with_the_receipt_of_the_step() -> None:
+    adapter = RecordingEffectAdapter(ReconcileEffectConfirmed(receipt={"refunded": True}))
+    activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
+    undo = CompensationActivityRequest(
+        identity=_identity(Direction.COMPENSATION),
+        tool_name="refund",
+        arguments={"amount": 7},
+        compensates_operation_id=_identity(Direction.FORWARD).operation_id,
+        forward_receipt={"charge_id": "charge_1"},
+    )
+
+    await activities.reconcile(ToolActivityRequest(compensation=undo, delivery_attempt=3))
+
+    command, context = adapter.reconciliations[0]
+    assert command == Command(amount=7)
+    assert context.operation_id == undo.identity.operation_id
+    assert context.forward_receipts == ({"charge_id": "charge_1"},)
+    assert context.delivery_attempt == 3
+
+
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        ({"tool_name": "gone"}, "command_rejected"),
+        ({"arguments": {"amount": "7"}}, "command_rejected"),
+        ({"declared_compensation_tool": "another_undo"}, "tool_contract_mismatch"),
+    ],
+    ids=["unknown tool", "arguments it can't read", "another undo"],
+)
+async def test_a_worker_that_cannot_read_a_request_does_not_say_that_it_never_happened(
+    step: dict[str, object], reason: str
+) -> None:
+    """It may run a newer version than the worker that charged the card."""
+    adapter = RecordingEffectAdapter(ReconcileNoEffectConfirmed(reason="not_found"))
+    activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
+    request = _forward()
+    changed = request.model_copy(update={"forward": request.content().model_copy(update=step)})
+
+    answer = await activities.reconcile(changed)
+    repeat = await _in_an_activity(activities.execute_tool, _in_doubt(changed))
+
+    assert (answer.outcome, answer.reason_code) == ("unsupported", reason)
+    assert repeat.outcome == "unresolved"
+    assert (adapter.reconciliations, adapter.calls) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("remembers", "seconds_later", "is_safe"),
+    [(100, 40, True), (100, 41, False), (None, 1, False)],
+    ids=["one more call ends in time", "a second too late", "nobody knows"],
+)
+async def test_a_repeat_is_only_sent_while_the_provider_remembers_the_first_request(
+    remembers: int | None, seconds_later: int, is_safe: bool
+) -> None:
+    adapter = RecordingEffectAdapter(EffectConfirmed(receipt={"ok": True}))
+    desk = RecordingEffectAdapter(ReconcileUnsupported(reason="no list"))
+    sending = TemporalActivities(RecordingAgent(), _registry(adapter, remembers), _budget())
+    asking = TemporalActivities(RecordingAgent(), _registry(desk, remembers), _budget())
+    repeat = _in_doubt(_forward())
+
+    answer = await _in_an_activity(asking.reconcile, repeat, seconds_later=seconds_later)
+    result = await _in_an_activity(sending.execute_tool, repeat, seconds_later=seconds_later)
+
+    safe, unsafe = "provider_recognises_repeats", "provider_reconciliation_unsupported"
+    assert answer.reason_code == (safe if is_safe else unsafe)
+    assert result.outcome == ("succeeded" if is_safe else "unresolved")
+    assert [context.delivery_attempt for _, context in adapter.calls] == ([2] if is_safe else [])
+
+
+@pytest.mark.parametrize("try_again", [False, True])
+async def test_a_no_to_a_repeat_leaves_open_what_became_of_the_first_request(
+    try_again: bool,
+) -> None:
+    no = RecordingEffectAdapter(NoEffectConfirmed(reason="no", try_again=try_again))
+    activities = TemporalActivities(RecordingAgent(), _registry(no), _budget())
+
+    result = await _in_an_activity(activities.execute_tool, _in_doubt(_forward()))
+
+    assert len(no.calls) == 1
+    assert (result.outcome, result.reason_code) == ("unresolved", "provider_outcome_unknown")
+
+
+@pytest.mark.parametrize(("tool", "outcome"), [("charge", "unresolved"), ("lookup", "succeeded")])
+async def test_what_0_2_0_let_temporal_try_twice_is_only_repeated_if_it_changes_nothing(
+    tool: str, outcome: str
+) -> None:
+    """The old worker may have been stopped in the middle of the first try."""
+    adapter = RecordingEffectAdapter(EffectConfirmed(receipt={"ok": True}))
+    activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
+
+    result = await _in_an_activity(activities.execute_tool, _forward(tool), attempt=2)
+
+    assert result.outcome == outcome
+    assert adapter.calls == []
 
 
 async def test_reconciliation_exception_is_sanitized_before_temporal_serialization() -> None:
     activities = TemporalActivities(
         ExplodingAgent(), _registry(ExplodingEffectAdapter()), _budget()
     )
-    identity = _identity(Direction.FORWARD)
-    request = ReconciliationActivityRequest(
-        forward_identity=identity,
-        tool_name="charge",
-        arguments={"amount": 7},
-        correlation_id=identity.operation_id,
-        declared_kind="effect",
-        declared_compensation_tool="refund",
-    )
 
     with pytest.raises(ApplicationError) as raised:
-        await activities.reconcile(request)
+        await activities.reconcile(_forward())
 
     _assert_sanitized_failure(
         raised.value,

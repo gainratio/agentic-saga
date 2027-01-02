@@ -28,7 +28,6 @@ from agentic_saga.temporal.contracts import (
     HumanCompensationResolution,
     HumanResolutionVerificationRequest,
     HumanResolutionVerificationResult,
-    ReconciliationActivityRequest,
     ReconciliationActivityResult,
     SagaWorkflowInput,
     ToolActivityRequest,
@@ -36,12 +35,11 @@ from agentic_saga.temporal.contracts import (
     WorkflowState,
     WorkflowTool,
 )
+from agentic_saga.temporal.delivery import BUSINESS_TOOL_ACTIVITY, RECONCILIATION_ACTIVITY
 from agentic_saga.temporal.worker import saga_workflow_runner
 from agentic_saga.temporal.workflow import (
     AGENT_DECISION_ACTIVITY,
-    BUSINESS_TOOL_ACTIVITY,
     HUMAN_RESOLUTION_ACTIVITY,
-    RECONCILIATION_ACTIVITY,
     AgenticSagaWorkflow,
 )
 
@@ -63,7 +61,7 @@ class ScenarioActivities:
     decision_requests: list[AgentDecisionRequest] = field(default_factory=list)
     attempts: Counter[str] = field(default_factory=Counter)
     reconciliation_outcomes: dict[str, ReconciliationActivityResult] = field(default_factory=dict)
-    reconciliation_calls: list[ReconciliationActivityRequest] = field(default_factory=list)
+    reconciliation_calls: list[ToolActivityRequest] = field(default_factory=list)
     timeline: list[str] = field(default_factory=list)
     decision_arguments: dict[str, JsonObject] = field(default_factory=dict)
     verification_result: HumanResolutionVerificationResult = field(
@@ -119,15 +117,13 @@ class ScenarioActivities:
         return self.outcomes[name]
 
     @activity.defn(name=RECONCILIATION_ACTIVITY)
-    async def reconcile(
-        self, request: ReconciliationActivityRequest
-    ) -> ReconciliationActivityResult:
+    async def reconcile(self, request: ToolActivityRequest) -> ReconciliationActivityResult:
         self.reconciliation_calls.append(request)
-        self.timeline.append(f"reconcile:{request.tool_name}")
+        self.timeline.append(f"reconcile:{request.tool_name()}")
         self.time_limits.add(activity.info().start_to_close_timeout)
         if self.reconciliation_fail:
             raise ApplicationError("reconciliation failed", type="ReconciliationFailure")
-        return self.reconciliation_outcomes[request.tool_name]
+        return self.reconciliation_outcomes[request.tool_name()]
 
     @activity.defn(name=HUMAN_RESOLUTION_ACTIVITY)
     async def verify_human_resolution(
@@ -202,6 +198,11 @@ def _input(
         # Most scenarios model effects without a proof read; opt out explicitly.
         require_terminal_proof=require_proof,
     )
+
+
+def _impatient(saga: SagaWorkflowInput) -> SagaWorkflowInput:
+    """Try everything once, so that what is unclear is for a person right away."""
+    return saga.model_copy(update={"patience_seconds": 0})
 
 
 @asynccontextmanager
@@ -312,14 +313,13 @@ async def test_unknown_forward_outcome_stops_before_later_effects(
             "reserve": ReconciliationActivityResult.unresolved("pending", "provider_still_pending")
         },
     )
-    workflow_input = _input(_effect("reserve", "release"), _effect("charge", "refund"))
+    workflow_input = _impatient(_input(_effect("reserve", "release"), _effect("charge", "refund")))
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
-        result = await handle.result()
+        waiting = await _wait_for_human(handle)
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.events[-1].after_status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "provider_still_pending"
+    assert waiting.events[-1].after_status is SagaStatus.HUMAN_REQUIRED
+    assert waiting.human_required_reason == "provider_still_pending"
     assert [call.tool_name() for call in activities.calls] == ["reserve"]
     assert len(activities.reconciliation_calls) == 1
 
@@ -338,7 +338,9 @@ async def test_unresolved_compensation_waits_for_validated_update_then_resumes(
             "release": ReconciliationActivityResult.unresolved("pending", "release_outcome_unknown")
         },
     )
-    workflow_input = _input(_effect("reserve", "release"), _effect("ship", "cancel_ship"))
+    workflow_input = _impatient(
+        _input(_effect("reserve", "release"), _effect("ship", "cancel_ship"))
+    )
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
         state = await _wait_for_human(handle)
@@ -380,8 +382,8 @@ async def test_stale_agent_proposal_is_rejected_before_dispatch(
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "stale_agent_proposal"
+    assert result.status is SagaStatus.ABORTED_CLEAN
+    assert result.events[-2].details["reason_code"] == "stale_agent_proposal"
     assert activities.calls == []
 
 
@@ -398,13 +400,13 @@ async def test_failed_compensation_blocks_remaining_recovery_and_proof_until_res
             "release": ToolActivityResult.succeeded({"release": "x1"}),
         },
     )
-    workflow_input = _input(
+    tools = (
         _effect("reserve", "release"),
         _effect("charge", "refund"),
         _effect("ship", "cancel_ship"),
     )
 
-    async with _running(temporal_environment, activities, workflow_input) as handle:
+    async with _running(temporal_environment, activities, _impatient(_input(*tools))) as handle:
         state = await _wait_for_human(handle)
         assert state.human_required_reason == "provider_confirmed_no_effect"
         assert [item.state for item in state.compensations] == ["pending", "unresolved"]
@@ -441,8 +443,8 @@ async def test_unadvertised_agent_tool_is_rejected_before_dispatch(
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "ineligible_agent_tool"
+    assert result.status is SagaStatus.ABORTED_CLEAN
+    assert result.events[-2].details["reason_code"] == "ineligible_agent_tool"
     assert activities.calls == []
 
 
@@ -455,8 +457,8 @@ async def test_premature_finish_is_rejected_without_terminal_proof(
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "terminal_proof_missing"
+    assert result.status is SagaStatus.ABORTED_CLEAN
+    assert result.events[-2].details["reason_code"] == "terminal_proof_missing"
 
 
 _RESERVE = _effect("reserve", "release")
@@ -496,9 +498,7 @@ async def _run_without_a_finish(
         decisions=deque(steps + stop.last_choice),
         outcomes={name: ToolActivityResult.succeeded({"verified": True}) for name in names},
     )
-    asked_once = _input(*tools, max_agent_turns=len(steps) + stop.turns_left).model_copy(
-        update={"patience_seconds": 0}
-    )
+    asked_once = _impatient(_input(*tools, max_agent_turns=len(steps) + stop.turns_left))
 
     async with _running(environment, activities, asked_once) as handle:
         result = await handle.result()
@@ -632,7 +632,7 @@ async def test_every_call_gets_the_same_time_limit(
         },
     )
     tools = (_read("look"), _effect("reserve", "release"), _effect("ship", "recall"))
-    workflow_input = _input(*tools).model_copy(update=settings)
+    workflow_input = _impatient(_input(*tools)).model_copy(update=settings)
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
         await _answer(handle, await _wait_for_human(handle))
@@ -839,6 +839,9 @@ async def test_activity_retry_reuses_the_same_idempotency_identity(
             "release": ToolActivityResult.succeeded({"released": True}),
         },
         fail_first={"reserve": 1},
+        reconciliation_outcomes={
+            "reserve": ReconciliationActivityResult.confirmed_no_effect("not_found")
+        },
     )
     workflow_input = _input(_effect("reserve", "release"))
 
@@ -872,7 +875,7 @@ async def test_lost_response_reconciles_once_without_duplicate_effect(
     assert result.compensations[0].forward_receipt["charge"] == "c1"
 
 
-async def test_unknown_forward_never_compensates_before_reconciliation(
+async def test_nothing_is_undone_while_nobody_knows_whether_a_step_happened(
     temporal_environment: WorkflowEnvironment,
 ) -> None:
     activities = ScenarioActivities(
@@ -880,7 +883,6 @@ async def test_unknown_forward_never_compensates_before_reconciliation(
         outcomes={
             "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
             "charge": ToolActivityResult.unresolved("provider_outcome_unknown"),
-            "release": ToolActivityResult.succeeded({"release": "r1"}),
         },
         reconciliation_outcomes={
             "charge": ReconciliationActivityResult.unresolved(
@@ -888,20 +890,14 @@ async def test_unknown_forward_never_compensates_before_reconciliation(
             )
         },
     )
-    workflow_input = _input(_effect("reserve", "release"), _effect("charge", "refund"))
+    workflow_input = _impatient(_input(_effect("reserve", "release"), _effect("charge", "refund")))
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
-        result = await handle.result()
+        waiting = await _wait_for_human(handle)
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert activities.timeline == [
-        "tool:reserve",
-        "tool:charge",
-        "reconcile:charge",
-        "tool:release",
-    ]
-    assert len(activities.reconciliation_calls) == 1
-    assert result.compensations[0].state == "succeeded"
+    assert waiting.human_required_reason == "provider_evidence_conflicts"
+    assert activities.timeline == ["tool:reserve", "tool:charge", "reconcile:charge"]
+    assert waiting.compensations[0].state == "pending"
 
 
 async def test_confirmed_no_effect_compensates_prior_proven_work(
@@ -915,10 +911,10 @@ async def test_confirmed_no_effect_compensates_prior_proven_work(
             "release": ToolActivityResult.succeeded({"release": "r1"}),
         },
         reconciliation_outcomes={
-            "charge": ReconciliationActivityResult.confirmed_no_effect("declined")
+            "charge": ReconciliationActivityResult.confirmed_no_effect("declined", final=True)
         },
     )
-    workflow_input = _input(_effect("reserve", "release"), _effect("charge", "refund"))
+    workflow_input = _impatient(_input(_effect("reserve", "release"), _effect("charge", "refund")))
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
@@ -939,10 +935,10 @@ async def test_confirmed_no_effect_clean_aborts_without_prior_work(
         decisions=deque(("charge",)),
         outcomes={"charge": ToolActivityResult.unresolved("provider_outcome_unknown")},
         reconciliation_outcomes={
-            "charge": ReconciliationActivityResult.confirmed_no_effect("declined")
+            "charge": ReconciliationActivityResult.confirmed_no_effect("declined", final=True)
         },
     )
-    workflow_input = _input(_effect("charge", "refund"))
+    workflow_input = _impatient(_input(_effect("charge", "refund")))
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
@@ -967,10 +963,9 @@ async def test_exhausted_effect_activity_reconciles_same_identity(
     async with _running(temporal_environment, activities, workflow_input) as handle:
         result = await handle.result()
 
-    identities = [call.identity().operation_id for call in activities.calls]
     assert result.status is SagaStatus.SUCCEEDED_VERIFIED
-    assert len(identities) == 2 and len(set(identities)) == 1
-    assert activities.reconciliation_calls[0].correlation_id == identities[0]
+    (sent,), (asked,) = activities.calls, activities.reconciliation_calls
+    assert asked.identity() == sent.identity()
 
 
 async def test_exhausted_read_activity_is_a_definite_failure(
@@ -998,16 +993,15 @@ async def test_reconciliation_activity_failure_requires_human(
         reconciliation_fail=True,
     )
 
-    async with _running(
-        temporal_environment, activities, _input(_effect("charge", "refund"))
-    ) as handle:
-        result = await handle.result()
+    workflow_input = _impatient(_input(_effect("charge", "refund")))
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "reconciliation_activity_failed"
+    async with _running(temporal_environment, activities, workflow_input) as handle:
+        waiting = await _wait_for_human(handle)
+
+    assert waiting.human_required_reason == "reconciliation_activity_failed"
 
 
-async def test_reconciliation_failure_unwinds_prior_proven_work_before_human(
+async def test_nothing_is_undone_while_the_question_about_a_step_fails(
     temporal_environment: WorkflowEnvironment,
 ) -> None:
     activities = ScenarioActivities(
@@ -1015,24 +1009,17 @@ async def test_reconciliation_failure_unwinds_prior_proven_work_before_human(
         outcomes={
             "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
             "charge": ToolActivityResult.unresolved("provider_outcome_unknown"),
-            "release": ToolActivityResult.succeeded({"release": "r1"}),
         },
         reconciliation_fail=True,
     )
     tools = (_effect("reserve", "release"), _effect("charge", "refund"))
 
-    async with _running(temporal_environment, activities, _input(*tools)) as handle:
-        result = await handle.result()
+    async with _running(temporal_environment, activities, _impatient(_input(*tools))) as handle:
+        waiting = await _wait_for_human(handle)
 
-    assert result.status is SagaStatus.HUMAN_REQUIRED
-    assert result.human_required_reason == "reconciliation_activity_failed"
-    assert activities.timeline == [
-        "tool:reserve",
-        "tool:charge",
-        "reconcile:charge",
-        "tool:release",
-    ]
-    assert result.compensations[0].state == "succeeded"
+    assert waiting.human_required_reason == "reconciliation_activity_failed"
+    assert activities.timeline == ["tool:reserve", "tool:charge", "reconcile:charge"]
+    assert waiting.compensations[0].state == "pending"
 
 
 async def test_prerequisites_and_global_budget_are_enforced_before_dispatch(
@@ -1169,7 +1156,7 @@ async def test_exhausted_compensation_activity_waits_for_verified_human(
     )
     tools = (_effect("reserve", "release"), _effect("ship", "cancel_ship"))
 
-    async with _running(temporal_environment, activities, _input(*tools)) as handle:
+    async with _running(temporal_environment, activities, _impatient(_input(*tools))) as handle:
         state = await _wait_for_human(handle)
         unresolved = next(item for item in state.compensations if item.state == "unresolved")
         resolution = HumanCompensationResolution(
@@ -1182,7 +1169,7 @@ async def test_exhausted_compensation_activity_waits_for_verified_human(
         result = await handle.result()
 
     assert state.human_required_reason == "compensation_not_yet_proven"
-    assert activities.attempts["release"] == 2
+    assert activities.attempts["release"] == 1
     assert result.status is SagaStatus.COMPENSATED_VERIFIED
 
 
@@ -1212,9 +1199,9 @@ async def test_lost_compensation_response_reconciles_and_continues_unwind(
         result = await handle.result()
 
     assert result.status is SagaStatus.COMPENSATED_VERIFIED
-    assert activities.attempts["refund"] == 2
+    assert activities.attempts["refund"] == 1
     assert activities.attempts["release"] == 1
-    assert [call.tool_name for call in activities.reconciliation_calls] == ["refund"]
+    assert [call.tool_name() for call in activities.reconciliation_calls] == ["refund"]
     event = next(item for item in result.events if item.kind == "reconciliation_result")
     assert event.details["direction"] == "compensation"
     assert event.details["compensates_operation_id"] is not None
@@ -1247,11 +1234,9 @@ async def test_returned_unknown_compensation_reconciles_before_human(
         "tool:release",
         "reconcile:release",
     ]
-    assert len(activities.reconciliation_calls) == 1
-    reconciliation = activities.reconciliation_calls[0]
-    assert reconciliation.compensation is not None
-    identity = result.compensations[0].compensation_identity
-    assert reconciliation.correlation_id == identity.operation_id
+    (question,) = activities.reconciliation_calls
+    assert question.is_undo()
+    assert question.identity() == result.compensations[0].compensation_identity
 
 
 async def test_unverified_human_resolution_is_rejected_and_remains_waiting(
@@ -1271,7 +1256,7 @@ async def test_unverified_human_resolution_is_rejected_and_remains_waiting(
     )
     tools = (_effect("reserve", "release"), _effect("ship", "cancel_ship"))
 
-    async with _running(temporal_environment, activities, _input(*tools)) as handle:
+    async with _running(temporal_environment, activities, _impatient(_input(*tools))) as handle:
         state = await _wait_for_human(handle)
         unresolved = next(item for item in state.compensations if item.state == "unresolved")
         resolution = HumanCompensationResolution(
@@ -1283,7 +1268,6 @@ async def test_unverified_human_resolution_is_rejected_and_remains_waiting(
         with pytest.raises(WorkflowUpdateFailedError):
             await handle.execute_update(AgenticSagaWorkflow.resolve_compensation, resolution)
         waiting = await handle.query(AgenticSagaWorkflow.state)
-        await handle.cancel()
 
     assert waiting.status is SagaStatus.HUMAN_REQUIRED
     assert waiting.events[-1].after_status is SagaStatus.HUMAN_REQUIRED
@@ -1313,7 +1297,7 @@ async def test_the_second_of_two_answers_is_refused_and_the_run_carries_on(
     tools = (_RESERVE, _effect("charge", "refund"), _effect("ship", "recall"))
     second_check_ends = cast(asyncio.Event, activities.second_check_may_end).set
 
-    async with _running(temporal_environment, activities, _input(*tools)) as handle:
+    async with _running(temporal_environment, activities, _impatient(_input(*tools))) as handle:
         async with asyncio.timeout(20):
             first_pause = await _wait_for_human(handle)
             answers = [asyncio.create_task(_answer(handle, first_pause)) for _ in range(2)]
