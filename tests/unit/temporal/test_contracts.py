@@ -440,6 +440,28 @@ def test_workflow_rejects_duplicate_tool_names() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("setting", "lowest", "highest"),
+    [("call_timeout_seconds", 1, 3_600), ("patience_seconds", 0, 86_400)],
+)
+def test_one_call_may_take_an_hour_and_the_waits_a_day_at_most(
+    setting: str, lowest: int, highest: int
+) -> None:
+    run = {
+        "saga_id": SAGA_ID,
+        "goal": SagaGoal(goal_id="checkout", text="Checkout safely.", context={}),
+        "tools": (WorkflowTool(name="lookup", kind="read"),),
+        "max_agent_turns": 2,
+        "max_tool_calls": 2,
+    }
+
+    for allowed in (lowest, highest):
+        SagaWorkflowInput.model_validate(run | {setting: allowed})
+    for refused in (lowest - 1, highest + 1):
+        with pytest.raises(ValidationError, match=setting):
+            SagaWorkflowInput.model_validate(run | {setting: refused})
+
+
 def test_proof_capability_is_restricted_to_reads() -> None:
     with pytest.raises(ValidationError, match="proof"):
         WorkflowTool(

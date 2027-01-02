@@ -43,8 +43,10 @@ RECONCILIATION_ACTIVITY = "agentic_saga.reconcile"
 HUMAN_RESOLUTION_ACTIVITY = "agentic_saga.verify_human_resolution"
 LIMITS_TOO_HIGH = "LimitsTooHigh"
 PROVIDER_BUSY = "provider_busy"
-# A minute between two tries is soon enough for a person waiting for an order, and no burden on a
-# service that is just getting back up.
+# The waits between two tries: 1, 2, 4 ... seconds, then a minute each. A minute is soon enough for
+# a person waiting for an order, and no burden on a service that is just getting back up.
+_FIRST_WAIT_SECONDS = 1
+_WAITS_GROW_BY = 2
 _LONGEST_WAIT_SECONDS = 60
 _ONE_TRY = RetryPolicy(maximum_attempts=1)
 _TOOL_RETRY = RetryPolicy(maximum_attempts=2)
@@ -618,8 +620,8 @@ class AgenticSagaWorkflow:
         """Ask again and again: for calls that change nothing, so that asking twice is harmless."""
         waits = sum(1 for _ in _growing_waits(self._saga().patience_seconds))
         return RetryPolicy(
-            initial_interval=timedelta(seconds=1),
-            backoff_coefficient=2,
+            initial_interval=timedelta(seconds=_FIRST_WAIT_SECONDS),
+            backoff_coefficient=_WAITS_GROW_BY,
             maximum_interval=timedelta(seconds=_LONGEST_WAIT_SECONDS),
             maximum_attempts=1 + waits,
         )
@@ -637,12 +639,12 @@ class AgenticSagaWorkflow:
 
 
 def _growing_waits(patience_seconds: int) -> Iterator[int]:
-    """Yield waits of 1, 2, 4 ... seconds, then a minute each, until they fill the patience."""
-    waited, wait = 0, 1
+    """Yield one wait after the other until they fill the patience."""
+    waited, wait = 0, _FIRST_WAIT_SECONDS
     while waited < patience_seconds:
         yield wait
         waited += wait
-        wait = min(2 * wait, _LONGEST_WAIT_SECONDS)
+        wait = min(_WAITS_GROW_BY * wait, _LONGEST_WAIT_SECONDS)
 
 
 def _refusal(message: str) -> ApplicationError:
