@@ -500,12 +500,13 @@ async def _run_without_a_finish(
         decisions=deque(steps + stop.last_choice),
         outcomes={name: ToolActivityResult.succeeded({"verified": True}) for name in names},
     )
-    limits = {
-        "max_agent_turns": len(steps) + stop.turns_left,
-        "max_tool_calls": len(steps) + stop.calls_left,
-    }
+    job = _input(
+        *tools,
+        max_agent_turns=len(steps) + stop.turns_left,
+        max_tool_calls=len(steps) + stop.calls_left,
+    )
 
-    async with _running(environment, activities, _impatient(_input(*tools, **limits))) as handle:
+    async with _running(environment, activities, _impatient(job)) as handle:
         result = await handle.result()
     return result, [call.tool_name() for call in activities.calls]
 

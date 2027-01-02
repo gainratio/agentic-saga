@@ -22,7 +22,7 @@ from temporalio.client import WorkflowExecutionStatus, WorkflowUpdateFailedError
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 
-from agentic_saga.contracts.common import JsonObject
+from agentic_saga.contracts.common import JsonObject, thaw_json_object
 from agentic_saga.contracts.outcomes import (
     EffectOutcome,
     NoEffectConfirmed,
@@ -360,8 +360,9 @@ async def test_a_person_says_that_it_happened(trouble: str) -> None:
     last = state.compensations[-1]
     receipt = last.compensation_receipt if trouble == "refund" else last.forward_receipt
     assert receipt == _RECEIPT
-    shown = next(event.details for event in state.events if event.kind == "human_resolved")
-    assert shown["public_receipt"] == {"confirmed_by": "phone", "session_id": "[REDACTED]"}
+    (event,) = (event for event in state.events if event.kind == "human_resolved")
+    shown = thaw_json_object(event.details)["public_receipt"]
+    assert shown == {"confirmed_by": "phone", "session_id": "[REDACTED]"}
     assert len(provider.requests) == 1
     assert state.status is _ENDINGS[trouble]
 
