@@ -1,8 +1,8 @@
 # Getting started for developers
 
 By the end you will have a working checkout, the full Python check passing, the demo running
-in your browser, and one small tested change made. It takes about 10 minutes. Every command here
-was run from a fresh clone on an Apple silicon Mac on 2026-10-15; the times are from that run.
+in your browser, and one small tested change made. It takes about 10 minutes. The times on this page
+are from a fresh clone on an Apple silicon Mac on 2026-10-15.
 
 ## 1. Prerequisites
 

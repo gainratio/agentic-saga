@@ -69,6 +69,12 @@ cp .env.example .env
 # Add your OPENROUTER_API_KEY to the ignored .env file, then export it in your shell.
 ```
 
+That is for a clone of this repository. In your own app, install the library with the same extra:
+
+```bash
+uv add "agentic-saga[jev-openrouter] @ git+https://github.com/gainratio/agentic-saga"
+```
+
 This connects Jev to the missing-order example, the one that `uv run poe demo` runs. Run it from the
 root of the repository. Building the driver makes no network call.
 
