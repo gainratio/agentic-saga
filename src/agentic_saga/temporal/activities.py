@@ -58,6 +58,8 @@ from agentic_saga.temporal.contracts import (
 from agentic_saga.temporal.workflow import (
     AGENT_DECISION_ACTIVITY,
     BUSINESS_TOOL_ACTIVITY,
+    LIMITS_DO_NOT_MATCH,
+    PROVIDER_BUSY,
     RECONCILIATION_ACTIVITY,
 )
 
@@ -85,6 +87,7 @@ class TemporalActivities:
 
     @activity.defn(name=AGENT_DECISION_ACTIVITY)
     async def decide(self, request: AgentDecisionRequest) -> AgentDecisionResult:
+        _require_same_limits(request, self._budget)
         observation = _observation(request, self._budget)
         tools = _descriptors(request, self._registry)
         try:
@@ -123,6 +126,21 @@ class TemporalActivities:
         return await _invoke_reconciliation(effect, command, context)
 
 
+def _require_same_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:
+    """Refuse a run whose limits are not the Worker's, while there is nothing to undo yet."""
+    run = (request.remaining_turns, request.remaining_tool_calls)
+    worker = (budget.turn_limit, budget.tool_call_limit)
+    if request.state.total_event_count > 1 or run == worker:
+        return
+    raise ApplicationError(
+        f"This run was started with {run[0]} turns and {run[1]} tool calls, but its worker "
+        f"allows {worker[0]} and {worker[1]}. Nothing was done. Give both the same numbers, for "
+        "example from the same saga.yaml.",
+        type=LIMITS_DO_NOT_MATCH,
+        non_retryable=True,
+    )
+
+
 def _observation(request: AgentDecisionRequest, budget: ExecutionBudget) -> SagaObservation:
     return SagaObservation(
         saga_id=request.saga_id,
@@ -159,8 +177,8 @@ def _remaining_budget(
 ) -> ExecutionBudget:
     return configured.model_copy(
         update={
-            "turn_limit": min(configured.turn_limit, request.remaining_turns),
-            "tool_call_limit": min(configured.tool_call_limit, request.remaining_tool_calls),
+            "turn_limit": request.remaining_turns,
+            "tool_call_limit": request.remaining_tool_calls,
         }
     )
 
@@ -349,7 +367,7 @@ def _tool_result(outcome: EffectOutcome, context: EffectContext) -> ToolActivity
     if isinstance(normalized, EffectConfirmed):
         return ToolActivityResult.succeeded(_public_object(normalized.receipt))
     if isinstance(normalized, NoEffectConfirmed):
-        return ToolActivityResult.failed(_NO_EFFECT)
+        return ToolActivityResult.failed(PROVIDER_BUSY if normalized.try_again else _NO_EFFECT)
     if isinstance(normalized, PartialEffectConfirmed):
         return ToolActivityResult.unresolved(_PARTIAL_EFFECT)
     return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)

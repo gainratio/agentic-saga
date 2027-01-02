@@ -210,7 +210,7 @@ def _budget() -> ExecutionBudget:
     )
 
 
-def _decision_request() -> AgentDecisionRequest:
+def _decision_request(*, event_count: int = 9) -> AgentDecisionRequest:
     event = WorkflowEvent(
         seq=1,
         kind="started",
@@ -224,7 +224,7 @@ def _decision_request() -> AgentDecisionRequest:
         completed_tools=(),
         tool_call_counts=(ToolCallCount(tool_name="lookup", count=1),),
         compensation_count=0,
-        total_event_count=1,
+        total_event_count=event_count,
         remaining_turns=4,
         remaining_tool_calls=3,
     )
@@ -290,6 +290,34 @@ async def test_decision_receives_bounded_public_evidence_and_exact_descriptors()
     assert observation.finish_allowed is False
     assert [tool.name for tool in tools] == ["lookup", "charge"]
     assert [tool.kind for tool in tools] == ["read", "effect"]
+
+
+@pytest.mark.parametrize(("turns", "tool_calls"), [(4, 2), (5, 3)])
+async def test_limits_that_differ_from_the_runs_are_refused_at_its_first_decision(
+    turns: int, tool_calls: int
+) -> None:
+    driver = RecordingAgent()
+    budget = _budget().model_copy(update={"turn_limit": turns, "tool_call_limit": tool_calls})
+    activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), budget)
+
+    with pytest.raises(ApplicationError, match="Nothing was done") as refused:
+        await activities.decide(_decision_request(event_count=1))
+
+    assert refused.value.type == "LimitsDoNotMatch"
+    assert refused.value.non_retryable
+    assert "started with 4 turns and 3 tool calls" in str(refused.value)
+    assert f"allows {turns} and {tool_calls}" in str(refused.value)
+    assert driver.calls == []
+
+
+async def test_equal_limits_let_the_first_decision_through() -> None:
+    driver = RecordingAgent()
+    budget = _budget().model_copy(update={"turn_limit": 4, "tool_call_limit": 3})
+    activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), budget)
+
+    await activities.decide(_decision_request(event_count=1))
+
+    assert len(driver.calls) == 1
 
 
 async def test_driver_exception_is_sanitized_before_temporal_serialization() -> None:
@@ -392,6 +420,7 @@ async def test_effect_adapter_exception_is_sanitized_before_temporal_serializati
     ("outcome", "expected", "reason"),
     [
         (NoEffectConfirmed(reason="declined"), "failed", "provider_confirmed_no_effect"),
+        (NoEffectConfirmed(reason="rate limited", try_again=True), "failed", "provider_busy"),
         (
             PartialEffectConfirmed(receipts=({"provider_reference": "one"},)),
             "unresolved",

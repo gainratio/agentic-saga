@@ -31,10 +31,18 @@ class EffectConfirmed(BaseModel):
 
 
 class NoEffectConfirmed(BaseModel):
+    """Say that nothing happened, for certain.
+
+    As it stands, the provider refused: the step failed and the finished steps are undone. With
+    ``try_again=True`` the provider was only busy, for example a rate limit: the same request is
+    sent again after a wait, and nothing is undone.
+    """
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["no_effect_confirmed"] = "no_effect_confirmed"
     reason: _BoundedText
+    try_again: bool = False
 
 
 class PartialEffectConfirmed(BaseModel):
@@ -95,8 +103,9 @@ def _normalize_partial(
 def _normalize_no_effect(
     outcome: EffectOutcome, policy: RedactionPolicy, fallback: str
 ) -> EffectOutcome:
-    del outcome, policy, fallback
-    return NoEffectConfirmed(reason=SAFE_NO_EFFECT_REASON)
+    del policy, fallback
+    absent = cast(NoEffectConfirmed, outcome)
+    return NoEffectConfirmed(reason=SAFE_NO_EFFECT_REASON, try_again=absent.try_again)
 
 
 def _normalize_unknown(
