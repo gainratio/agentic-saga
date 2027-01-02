@@ -45,9 +45,9 @@ Run all four and open their recorded results together in the Flight Recorder:
 uv run python -m examples.ecommerce.run all --open
 ```
 
-The commands execute real Temporal Workflows using a deterministic `CheckoutAgent` and simulated
-providers. They do not call an AI model. With `--open`, execution finishes before the browser
-opens; only the read-only recorder server remains active until Ctrl+C.
+The commands run real Temporal Workflows with a scripted agent and simulated services. They don't call
+an AI model. With `--open`, all four are finished before the browser opens, and only the page keeps
+running until you press Ctrl+C.
 
 The example CLI is intentionally local-only and connects to `localhost:7233` by default. An
 alternate loopback port is supported:

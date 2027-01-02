@@ -55,9 +55,8 @@ Jev does not decide how to undo. If the job cannot be proven done, the workflow 
 steps newest-first on its own, and waits for a person only when an undo cannot be confirmed.
 
 Jev runs inside the `agentic_saga.decide` Temporal Activity, never inside the workflow code.
-Temporal records the Activity's answer in history. When the workflow replays after a crash or a
-deploy, it reads that recorded answer instead of calling Jev again, so replay stays deterministic
-even though a model made the choice.
+Temporal writes the answer down. When the workflow replays after a crash or a deploy, it reads that
+answer instead of calling Jev again.
 
 ## Default: Jev through OpenRouter
 
@@ -75,8 +74,8 @@ That is for a clone of this repository. In your own app, install the library wit
 uv add "agentic-saga[jev-openrouter] @ git+https://github.com/gainratio/agentic-saga"
 ```
 
-This connects Jev to the missing-order example, the one that `uv run poe demo` runs. Run it from the
-root of the repository. Building the driver makes no network call.
+The code below connects Jev to the missing-order example, the one that `uv run poe demo` runs. Run it
+from the root of the repository. Building the driver makes no network call.
 
 ```python
 from pathlib import Path
