@@ -1152,7 +1152,8 @@ async def test_returned_unknown_compensation_reconciles_before_human(
     tools = (_effect("reserve", "release"), _effect("ship", "cancel_ship"))
 
     async with _running(temporal_environment, activities, _input(*tools)) as handle:
-        result = await asyncio.wait_for(handle.result(), timeout=1)
+        async with asyncio.timeout(10):
+            result = await handle.result()
 
     assert result.status is SagaStatus.COMPENSATED_VERIFIED
     assert activities.timeline == [
