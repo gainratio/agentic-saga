@@ -224,8 +224,8 @@ uv run poe release-candidate                # builds the package, installs it, a
 uv run python scripts/measure_release.py    # runs all checks again and prints each result
 ```
 
-The first command builds from your last commit, so commit first. If `dist/release` still holds a build
-of an earlier commit, delete it. The second command needs Node 24, the two installs from
+The first command builds from your last commit, so commit first, and delete the `dist/` folder if an
+older build is still in it. The second command needs Node 24, the two installs from
 [section 6](#6-changing-the-web-ui), and no uncommitted changes. A release has to pass all of this:
 
 | What is checked | What is needed |
