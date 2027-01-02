@@ -6,8 +6,8 @@ developers who know Temporal.
 In short: the agent can only pick from the steps allowed right now. The Temporal Workflow checks the
 pick, records it, runs the step as an Activity, and undoes finished steps in reverse order. It waits
 for a person only when it can't confirm an undo, and your app has to check who that person is.
-[When something goes wrong](integration.md#when-something-goes-wrong) lists what version 0.2.0 does in
-each failure case, and what it can't do yet.
+[When something goes wrong](integration.md#when-something-goes-wrong) says what version 0.2.0 does
+when a step, an undo, a worker, or the AI fails, and what it can't do yet.
 
 ## Exact v0.2 claims
 
@@ -91,8 +91,9 @@ Compensation is also at least once and needs the same idempotency and reconcilia
 Before an Update is accepted, the application-owned verifier must authenticate the person,
 authorize access to the Saga, and bind the decision to the unresolved operation. The Workflow
 rejects stale event sequences and state-incompatible decisions. An accepted decision is recorded
-in history and resumes compensation. Send one at a time: in version 0.2.0, two that arrive at the same
-moment jam the Workflow.
+in history and resumes compensation. Send one at a time: in version 0.2.0, a second one that arrives
+while the first is being checked jams the Workflow
+([how to free it](operations.md#two-approvals-at-once)).
 
 ## Data boundary
 
@@ -172,5 +173,5 @@ The unpublished pre-1.0 durability implementation and its compatibility APIs wer
 Temporal is the sole durability engine. There is no dual write, migration utility, or fallback
 runtime.
 
-See [Operations](operations.md) for deployment, privacy, monitoring, incident handling, and release
-evidence.
+See [Operations](operations.md) for deployment, privacy, monitoring, and incident handling, and
+[PROVENANCE.md](../PROVENANCE.md) for how a release is checked.

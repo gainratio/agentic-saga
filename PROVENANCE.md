@@ -1,20 +1,21 @@
-# Provenance and release status
+# How a release is checked
 
-TL;DR: source commits are authoritative. A release candidate is one wheel and one source archive
-built from a clean exact commit, installed with hash-pinned dependencies, tested through the
-Temporal and browser gates, and matched to the hosted Dagger run for that commit. This project does
-not publish a package automatically.
+This page is for whoever makes a release. If you only use the library, you can skip it.
 
-## What is frozen
+In short: a release is one wheel and one source archive, both built from one exact commit. That same
+commit has to pass every check in a clean checkout and in CI. Nothing is published automatically.
 
-- `uv.lock` freezes Python inputs, including the Temporal Python SDK.
-- `web/flight-recorder/pnpm-lock.yaml` freezes frontend inputs.
-- `package.json` pins pnpm 11.5.0.
-- Dagger base images and shared CI modules use immutable digests or exact commits.
-- `SHA256SUMS` binds the wheel, source archive, and runtime requirements to one build.
-- `SOURCE_COMMIT` binds the artifact set to committed `HEAD`.
+## What is pinned
 
-## Reproduce the evidence
+- `uv.lock` pins the Python packages, including the Temporal Python SDK.
+- `web/flight-recorder/pnpm-lock.yaml` pins the packages of the web page, and the `package.json` next
+  to it pins pnpm 11.5.0.
+- CI uses container images pinned by digest, and shared CI modules pinned to one commit.
+- `SHA256SUMS` holds the checksums of the wheel, the source archive, and the list of packages that the
+  library needs.
+- `SOURCE_COMMIT` says which commit they were built from.
+
+## Check it yourself
 
 ```bash
 uv run poe gate
@@ -22,59 +23,49 @@ uv run poe release-candidate
 uv run python scripts/measure_release.py
 ```
 
-The gate runs lint, formatting, strict types, Xenon grade A, ordinary tests, Temporal integration
-tests, true branch-coverage floors, package checks, and release-measurement tests. The Temporal BDD
-suite uses the isolated time-skipping test server; it does not pretend that test infrastructure is
-a production Temporal Service.
+[Check a release](docs/GETTING_STARTED.md#9-check-a-release) says what you need and what has to pass.
+This is what each command does:
 
-The release-candidate command builds from `git archive HEAD`, creates exactly one wheel and one
-source archive, verifies SHA-256 digests, installs hash-pinned runtime dependencies without an
-index, installs the wheel without dependency resolution, checks the environment, and verifies the
-CLI and Temporal public surface. Dagger then installs that same wheel in a clean venv and runs the
-six-test packaged-wheel Playwright suite, including the 2,000 ms fresh-navigation p95 budget. The
-measured p95 for each Python lane is part of the successful CI result. It does not publish.
+- **`gate`** checks style, types, and complexity, runs the ordinary tests and the Temporal tests, and
+  checks that they cover enough of the code. The Temporal tests use a test server that skips waiting
+  time. It is not a stand-in for a real Temporal Service.
+- **`release-candidate`** builds the two files from your last commit and compares their checksums. Then
+  it installs the wheel in a new environment, from downloaded packages that each match a pinned
+  checksum, starts the command line tool, and imports the public functions.
+- **`measure_release.py`** runs `gate` and the web page's own checks again, builds and installs the
+  package, starts its demo page, and prints one line for each result.
 
-The measurement report proves these shipped surfaces:
+CI does this for every pull request, on Python 3.12 and 3.13. It also installs the wheel in a clean
+environment and runs six browser tests on the page that comes with it. One of them opens a fresh page
+ten times, and the p95 of those times has to be 2,000 ms or less. CI prints the time it measured.
 
-- core, frontend, and release-script branch coverage;
-- Python complexity and source plus packaged-wheel browser gates;
-- Temporal as the runtime dependency and absence of the retired runtime packages;
-- typed public API imports and the functions that connect your app to Temporal;
-- Temporal tests as part of the exact quality gate;
-- wheel build/install; and
-- packaged Flight Recorder startup.
+A result from a checkout with uncommitted changes doesn't count. It has to come from the commit that
+was reviewed and that passed in CI.
 
-A dirty-tree result is diagnostic only. Final evidence must come from the same clean commit as the
-reviewed source and hosted Dagger run.
+## Before Temporal
 
-## Current cutover status
+An earlier version, which was never published, had its own storage in SQLite, with its own leases,
+recovery, and replay. That code was removed on purpose. Temporal is the only engine now, and there is
+no way to move the local files of that earlier version over. CI results from that time say nothing
+about today's code.
 
-The pre-1.0 branch has cut over to Temporal as its sole durability engine. A previous unpublished
-implementation contained a custom SQLite store, leases, dispatch recovery, and local replay. That
-code and its compatibility surface were deliberately removed; there is no dual runtime and no
-migration promise for those pre-release local files.
+## Where it runs
 
-Historical CI links for the retired implementation are historical provenance only. They do not
-prove the Temporal release candidate. The Temporal cutover becomes releasable only after its own
-clean exact commit passes every local and hosted gate.
+This project is a library, plus a page that only your own machine can open. We don't run a service for
+it. In real use, you run the workers yourself and connect them to Temporal Cloud or to a
+production-ready Temporal Service of your own.
 
-## Repository controls
+CI starts from `.github/workflows/dagger.yml` and `.github/workflows/dagger-security.yml`. Both only
+start a pinned Dagger pipeline that does all the work: the checks that our Python packages share, and
+this project's own checks for Temporal, the web page, and the release. The checkout doesn't keep GitHub
+credentials.
 
-`.github/workflows/dagger.yml` and `.github/workflows/dagger-security.yml` are narrow entry points
-to the pinned Dagger graph. Dagger runs all of CI: it combines shared supply-chain and
-Python-package controls with repository-specific Temporal, frontend, recorder, and release checks.
-Checkout credentials remain disabled for untrusted build work.
+## Publishing
 
-The project is a library plus a local loopback viewer. It has no hosted application deployment.
-Production users deploy their Workers and connect them to Temporal Cloud or an operated,
-production-ready self-hosted Temporal Service.
+Publishing to PyPI or anywhere else needs a new, explicit decision each time. It has to use trusted
+publishing and the exact files that were checked. A test with a paid model needs its own decision too,
+and a spending limit at the provider. Model-quality evidence is not release-correctness evidence: a
+good score there says how well a model picks steps, not whether a release works.
 
-## Publication boundary
-
-Publishing to PyPI or another registry requires separate, fresh authorization and trusted
-publishing from the reviewed immutable artifact. Live OpenRouter evaluation also requires separate
-consent and provider-side spend controls. Model-quality evidence is not release-correctness
-evidence.
-
-See the [operations contract](docs/operations.md) and
+See also [operations](docs/operations.md) and the
 [Temporal safety contract](docs/temporal-safety-contract.md).

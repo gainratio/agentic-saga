@@ -2,9 +2,9 @@
 
 In short: Temporal keeps a copy of everything that goes into a step and everything that comes out,
 and anyone who can open your Temporal namespace can read it. So never put passwords, keys, or private
-customer data in there as they are. If a job needs private data, encrypt it before it reaches
-Temporal, with keys from your own key management service (KMS), and limit who can open the namespace.
-When a person has to decide something, your app must check who they are first.
+customer data in there as they are. If a job needs private data, [encrypt it](#encrypt-private-data)
+before it reaches Temporal, with keys from your own key management service (KMS), and limit who can
+open the namespace. When a person has to decide something, your app must check who they are first.
 
 ## Supported version
 
@@ -48,16 +48,36 @@ The built-in `connect_client` helper and Pydantic data converter are for public-
 Redaction is defense in depth for projections. It does not erase values already written to
 Temporal history.
 
-## Private production payloads
+## Encrypt private data
 
-If private data must cross the Temporal boundary, the application must construct its Client and
-Workers with the same client-side encrypted Data Converter and Payload Codec. Manage encryption
-keys in an external KMS, rotate them through an explicit policy, and keep old key versions
-available for every retained history that still needs replay or decryption. Temporal's default
-converter does not encrypt application payloads. See the official
-[Python data-handling guide](https://docs.temporal.io/develop/python/data-handling).
+With the library's own `connect_local_client` and `connect_cloud_client`, Temporal stores everything
+as it is. If a job needs private data, connect with Temporal's own `Client` and give it a
+Payload Codec. That is the piece of code that encrypts what goes to Temporal and decrypts what comes
+back:
 
-Encryption is not an access-control substitute. Production also requires:
+```python
+import dataclasses
+
+from temporalio.client import Client
+from temporalio.contrib.pydantic import pydantic_data_converter
+
+client = await Client.connect(
+    "localhost:7233",  # Temporal Cloud also needs namespace=, api_key= and tls=True
+    data_converter=dataclasses.replace(pydantic_data_converter, payload_codec=MyCodec()),
+)
+```
+
+`MyCodec` is the part you write. You can start from
+[Temporal's sample](https://github.com/temporalio/samples-python/tree/main/encryption), but don't
+keep the test key that is in it. Use this client everywhere: for `build_worker`, for `start_saga`,
+and where your app reads a job or sends an approval. The `saga_id` is not encrypted, so never put a
+name in it.
+
+Keep the keys in an external KMS and change them on a schedule. Keep each old key for as long as
+Temporal keeps a job that was encrypted with it. Temporal's
+[data handling guide](https://docs.temporal.io/develop/python/data-handling) has the details.
+
+Encryption doesn't decide who may open the namespace. For real use you also need:
 
 - a dedicated Temporal Namespace with least-privilege roles for Workers, Clients, operators, and
   visibility users;
@@ -96,15 +116,17 @@ doesn't can charge or refund twice.
 Every side-effecting tool needs that stable ID as its idempotency key, a typed receipt, a
 reconciliation that gives the provider's own answer, and its own timeout under 30 seconds. Do not
 report "no effect" unless you are sure. The
-[integration guide](docs/integration.md#when-something-goes-wrong) lists what happens in each case.
+[integration guide](docs/integration.md#when-something-goes-wrong) says what happens when a step or an
+undo fails.
 
 ## Human actions
 
 A Workflow Query is read-only. A human decision enters through a typed, validated Workflow Update.
 The surrounding application must authenticate the person, authorize access to that Saga, bind the
 decision to the current event sequence and operation, and reject stale or replayed decisions. Send
-one decision at a time: in version 0.2.0, two that arrive at the same moment jam the job.
-Temporal messaging is not the application's identity provider.
+one decision at a time: in version 0.2.0, a second one that arrives while the first is being checked
+jams the job ([how to free it](docs/operations.md#two-approvals-at-once)). Temporal messaging is not
+the application's identity provider.
 
 ## Workflow safety
 

@@ -1,11 +1,14 @@
 # Saga Flight Recorder
 
-The Flight Recorder is the browser page that shows what a job did, step by step. This guide covers
-watching a live run, replaying saved runs, and what each part of the page means. The page only
-shows recordings. It never calls an AI model, runs a step, or changes a job, and it is served on
-your own machine at `127.0.0.1`.
+The Flight Recorder is the browser page that shows what a job did, step by step. It shows recordings.
+It never calls an AI model, runs a step, or changes a job, and it is served on your own machine at
+`127.0.0.1`.
 
-## Watch a live run
+Only the two demos can be watched while they run, because they save a new recording each time
+something happens. No command does that for the jobs of your own app. To follow those, use Temporal's
+Web UI, or call `query_saga_state` from your own code.
+
+## Watch a demo while it runs
 
 ```bash
 uv run poe demo
@@ -110,10 +113,8 @@ human-review landmarks. With reduced motion enabled, automatic playback is disab
 stepping remains available. Changing evidence views pauses playback; changing runs starts a fresh
 local replay at that run’s recorded outcome.
 
-This is a dynamic replay of captured evidence, not a claim that the backend is executing live. The
-event projection reads only events at or before the visible cursor. The separately labeled
-recorded outcome remains visible as context while the business flow and evidence show the selected
-point in history.
+A replay shows what was recorded. Nothing is running behind it. You see the events up to the point you
+picked, and the recorded outcome stays visible above them.
 
 - **Story** translates recorded event types into fixed plain-language descriptions.
 - **Ledger** filters only safe identifiers and receipt references, and renders at most 25 rows per
@@ -194,17 +195,19 @@ The checked-in paths cover verified success, a lost response reconciled under th
 operation identity, verified compensation, and an unverifiable compensation that stops at
 `HUMAN_REQUIRED`.
 
-## Current boundary
+## What it does and what it can't do
 
-V0.2 ships the source workbench, bundled static assets, four generated redacted traces, a
-strict package-resource loader, exclusive materialization, loopback serving, the `agentic-saga demo`
-entry point, a guided ecommerce flow, user-controlled Story/Ledger/Proof replay, keyboard and
-reduced-motion behavior, responsive 320px layouts, and source plus packaged-wheel browser gates.
-Dagger installs the built wheel in a clean venv, runs the six-test packaged-wheel Playwright suite
-with its 2,000 ms fresh-navigation p95 budget, and reports the measured p95 for each Python lane.
-Every release candidate requires a clean exact-commit measurement and matching hosted CI evidence.
+Version 0.2 comes with the page, four recordings of the checkout example, and the `agentic-saga demo`
+command that shows them. You can step through a recording with the mouse or the keyboard, and the page
+works with reduced motion and on a screen 320 pixels wide. CI tests the page in a browser, from the
+source and from the installed package ([how](GETTING_STARTED.md#9-check-a-release)).
 
-It is not a live monitor, workflow editor, operations control plane, general web API, hosted
-service, or authenticity system. It shows captured evidence only. See the
-[operations and release contract](operations.md) for privacy, local exposure, retention, cleanup,
-resource limits, and measurement evidence.
+It can't do this:
+
+- follow the jobs of your own app while they run;
+- change, repeat, or approve anything in a job;
+- be opened from another machine;
+- prove who made a recording.
+
+[Operations](operations.md#privacy-and-data-handling) says what to keep out of a job, and so out of a
+recording.

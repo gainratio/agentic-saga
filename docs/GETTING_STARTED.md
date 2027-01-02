@@ -32,14 +32,9 @@ uv run poe gate            # 1 min 7 s to 1 min 17 s
 (grade A everywhere), the offline tests, the Temporal tests, and two branch-coverage checks (90%
 minimum on the library and on the release scripts). It stops at the first failure.
 
-Success ends like this (about 950 offline tests, 39 Temporal tests, 65 release-script tests):
+When everything passes, the last line is the coverage of the release scripts:
 
 ```text
-Poe => python -m scripts.release_runner --check-python-coverage .coverage.json
-core branch coverage: 90.655%
-...
-============================== 65 passed in 0.87s ==============================
-Poe => python -m scripts.release_runner --check-release-coverage .coverage-release-scripts.json
 release-script branch coverage: 90.909%
 ```
 
@@ -137,13 +132,12 @@ The task: let the trip example finish successfully when the trip confirmation pa
 
    ```text
    E       TypeError: run_trip() got an unexpected keyword argument 'confirmed'
-   1 failed, 2 deselected in 0.49s
    ```
 
 4. Make it pass in `examples/quickstart/trip.py`: add a `confirmed: bool = False` field to
    `FakeTripCheck` and return `TripCheck(verified=self.confirmed)`; pass `confirmed` through
-   `build_registry(...)`; and give `run_trip` a keyword-only `confirmed: bool = False`. Rerun the
-   same command: `3 passed` once you drop the `-k` filter.
+   `build_registry(...)`; and give `run_trip` a keyword-only `confirmed: bool = False`. Run the same
+   command again, this time without `-k confirmation_passes`. Now every test in the file passes.
 5. Format, then run the full check:
 
    ```bash
@@ -168,9 +162,9 @@ npx --yes pnpm@11.5.0 exec playwright install chromium   # once per machine
 npx --yes pnpm@11.5.0 gate                          # 24 s
 ```
 
-`pnpm gate` runs Biome lint, TypeScript, Vitest with coverage (204 tests), the asset-sync script's
-own tests, the Vite build, `assets:check`, and Playwright browser tests (27, desktop and mobile
-Chromium). Success ends with `27 passed`.
+`pnpm gate` runs Biome lint, TypeScript, Vitest with coverage, the asset-sync script's own tests, the
+Vite build, `assets:check`, and Playwright browser tests in a desktop and a mobile Chromium. When
+everything passes, it ends with the number of browser tests that passed.
 
 The edit loop:
 
@@ -221,6 +215,32 @@ and npm dependencies every Monday.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the short version of these rules and
 [SECURITY.md](../SECURITY.md) to report a vulnerability privately.
+
+## 9. Check a release
+
+You need this only when you make a release. Neither command publishes anything.
+
+```bash
+uv run poe release-candidate                # builds the package, installs it, and tries it
+uv run python scripts/measure_release.py    # runs all checks again and prints each result
+```
+
+The first command builds from your last commit, so commit first. The second one needs Node 24 and
+fails if you have changes that are not committed. A release has to pass all of this:
+
+| What is checked | What is needed |
+| --- | --- |
+| Branch coverage of the library, the release scripts, and the web UI | At least 90% each |
+| Python complexity | Grade A from Xenon |
+| The web UI in a browser | Its tests pass |
+| Temporal | It is one of the library's dependencies, and its tests pass |
+| The engine that the library had before Temporal | It is gone |
+| The public functions and types | They can be imported |
+| The package | It builds and installs, and `agentic-saga demo` starts from it |
+
+CI runs the same checks on every pull request. It also runs the browser tests on the installed
+package, where opening a page may take at most 2 seconds (p95 of 10 page loads).
+[PROVENANCE.md](../PROVENANCE.md) says which files and versions are pinned.
 
 ## Troubleshooting
 

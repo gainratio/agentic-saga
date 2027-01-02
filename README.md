@@ -5,12 +5,12 @@ A Python library that undoes an AI agent's finished steps when a later step fail
 **[Use it in your own app](docs/integration.md)** · **[How it works](docs/ARCHITECTURE.md)**
 
 A customer tells your AI agent that their order never came. The agent sets a replacement aside,
-gives them a $15 credit, and books a courier. Then the missing parcel turns up on a delivery
-truck. Now all three have to be taken back, or the shop ships twice and pays a credit it doesn't
-owe.
+gives them a $15 credit, and books a courier. Then the missing parcel turns up on a delivery truck,
+so the last check fails. Now all three have to be taken back, or the shop ships twice and pays a
+credit it doesn't owe.
 
-Agentic Saga takes them back for you, last one first. This is known as the saga pattern. The AI
-suggests each step, but it can only pick from the steps your code allows.
+Agentic Saga takes them back for you, last one first. This is the saga pattern. The AI suggests each
+step, but it can only pick from the steps your code allows.
 [Temporal](https://temporal.io), an open-source workflow engine, writes down every finished step, so
 a crash doesn't lose track of what to undo.
 
@@ -85,8 +85,8 @@ You don't need it if:
 - It can't take back something like a sent email. Send that after the job.
 - It can't run a step longer than 30 seconds.
 - For real use, you need your own Temporal server or Temporal Cloud.
-- Temporal stores what goes in and out of each step, so [turn on encryption](SECURITY.md) for
-  private data.
+- Temporal stores what goes in and out of each step, so
+  [turn on encryption](SECURITY.md#encrypt-private-data) for private data.
 - An AI model you connect sees the goal, what earlier steps sent and got back, and any message you
   have it read.
 - It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not PyPI.
@@ -96,7 +96,7 @@ Two limits in 0.2.0:
 - A crash, a deploy, or one failed call to the AI while it picks a step ends the job, and the
   finished steps are undone.
 - If it can't find out whether a step worked, it undoes the others and closes the job. Check that
-  step yourself. Only an undo it can't confirm waits for a person.
+  step yourself. It waits for a person only when an undo can't be confirmed.
 
 ## Learn more
 

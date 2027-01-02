@@ -205,8 +205,11 @@ The manifest is public by contract. Never put credentials, names, email addresse
 postal addresses, account identifiers, receipts, or provider data in it. Pattern checks are defense
 in depth, not a general personal-data detector.
 
-## Deliberate non-features
+## What is left out on purpose
 
-There is no condition language, transition graph, embedded Python, provider configuration, secret
-store, fixed step order, or tool schema DSL. Add a capability by registering another typed tool; add
-context by editing the public template; keep transaction authority in deterministic code.
+`saga.yaml` has no conditions, no branches, and no fixed order of steps. It has no place for Python
+code, for passwords, or for the settings of a service.
+
+- To let the model do something new, register another step in your code.
+- To tell the model more, edit this file.
+- What may run, and what gets undone, is decided in code.

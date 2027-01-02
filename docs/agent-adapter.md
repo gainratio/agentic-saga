@@ -12,7 +12,7 @@ TypeSafe that picks one answer from a list and says how sure it is.
 | --- | --- | --- |
 | [Jev through OpenRouter](#default-jev-through-openrouter) | `OPENROUTER_API_KEY` | Picks one of the complete next steps that your app lists |
 | [Jev directly from TypeSafe](#alternative-jev-direct-from-typesafe) | `TYPESAFE_API_KEY` | The same |
-| [Another model, through Pydantic AI and OpenRouter](#pydantic-ai-planner-with-openrouter) | `OPENROUTER_API_KEY` | Picks a step and fills in its inputs itself |
+| [Another model, through Pydantic AI and OpenRouter](#another-model-through-pydantic-ai-and-openrouter) | `OPENROUTER_API_KEY` | Picks a step and fills in its inputs itself |
 
 **A job has to prove that it worked.** If no step is marked `proof_for_success`, the job can't end as
 `succeeded_verified`, and its finished steps are undone. If you really can't check the result, set
@@ -22,7 +22,7 @@ name, but in 0.2.0 it changes nothing by itself: pass the value on yourself.
 
 **One failed call to the model ends the job in 0.2.0.** So does a crash or a deploy while the model is
 choosing. The model is not asked again, and the finished steps are undone.
-[When something goes wrong](integration.md#when-something-goes-wrong) lists every case.
+[When something goes wrong](integration.md#when-something-goes-wrong) says what else can end a job.
 
 ```mermaid
 flowchart TD
@@ -69,72 +69,53 @@ cp .env.example .env
 # Add your OPENROUTER_API_KEY to the ignored .env file, then export it in your shell.
 ```
 
-This builds the Jev driver for the ecommerce example's checkout and hands it to the Temporal
-Activities. Run it from the repository root. Building the driver makes no network call; Jev is only
-called when a Temporal Worker runs the `agentic_saga.decide` Activity.
+This connects Jev to the missing-order example, the one that `uv run poe demo` runs. Run it from the
+root of the repository. Building the driver makes no network call.
 
 ```python
 from pathlib import Path
 
-from agentic_saga.agents import (
-    OpenRouterDecisionsSettings,
-    ProposalCandidate,
-    ToolCallIntent,
-    build_openrouter_decisions_driver,
-)
-from agentic_saga.contracts.runtime import ExecutionBudget
+from agentic_saga.agents import OpenRouterDecisionsSettings, build_openrouter_decisions_driver
 from agentic_saga.manifest import load_saga_context
 from agentic_saga.temporal import TemporalActivities
-from examples.ecommerce.domain import ScenarioName
-from examples.ecommerce.provider import EcommerceProvider, build_registry
+from examples.order_concern.demo import build_order_concern_candidates
+from examples.order_concern.domain import ConcernScenario
+from examples.order_concern.provider import OrderResolutionProvider, build_registry
 
-registry = build_registry(EcommerceProvider(ScenarioName.HAPPY_PATH))
+registry = build_registry(OrderResolutionProvider(ConcernScenario.HAPPY_PATH))
 context = load_saga_context(
-    Path("examples/ecommerce/saga.yaml"),
+    Path("examples/order_concern/saga.yaml"),
     registry=registry,
-    invariant_checks=("no_external_effects", "obligations_reversed", "order_verified"),
+    invariant_checks=("no_external_effects", "obligations_reversed", "resolution_verified"),
 )
 
-
-async def candidates(observation, eligible_descriptors):
-    """Build every complete next step Jev may pick. Jev picks one; it never writes arguments."""
-    eligible = {descriptor.name for descriptor in eligible_descriptors}
-    if "verify_order" not in eligible:
-        return ()
-    return (
-        ProposalCandidate(
-            candidate_id="choice_00000001",
-            criteria="Verify the authoritative final order state.",
-            minimum_confidence=0.9,
-            proposal=ToolCallIntent(
-                tool_name="verify_order",
-                arguments={"order_id": "order_demo_001"},
-                rationale="Fresh success proof is required.",
-            ),
-        ),
-    )
-
-
-# Reads OPENROUTER_API_KEY. Pinned to typesafe/jev-1.13; zero data retention is required.
+# Reads OPENROUTER_API_KEY from the environment.
 driver = build_openrouter_decisions_driver(
-    context, candidates, OpenRouterDecisionsSettings.from_environment()
+    context, build_order_concern_candidates, OpenRouterDecisionsSettings.from_environment()
 )
-activities = TemporalActivities(
-    driver,
-    registry,
-    ExecutionBudget(turn_limit=6, tool_call_limit=4, elapsed_ms_limit=180_000, token_limit=6_000),
-)
-# Pass `activities` to agentic_saga.temporal.build_worker(...) to serve the workflow.
+activities = TemporalActivities(driver, registry, context.budget)
+# Pass `activities` to agentic_saga.temporal.build_worker(...) to run jobs with it.
 ```
 
-The route pins `typesafe/jev-1.13`, accepts only the response model `typesafe/jev-1.13-20260917`,
-and calls only `https://openrouter.ai/api/alpha/decisions`; it never falls back to chat
-completions. Every request asks OpenRouter for zero data retention and no data collection.
+`build_order_concern_candidates` is the part you write yourself for your own app. It is in
+[`examples/order_concern/demo.py`](../examples/order_concern/demo.py). On every turn it gets the steps
+that are allowed now and returns a list of choices. A choice is a complete next step: its name, its
+inputs, and a sentence on when to pick it (`criteria`).
+
+- **Offer every step that is allowed now.** When `observation.finish_allowed` is true, also offer a
+  `FinishIntent`, which says that the job is done. Without these choices a job can't get to its end.
+- **Never return an empty list.** In 0.2.0 that ends the job, and the finished steps are undone.
+- **If there is only one choice, it is taken without asking Jev.** In this example the steps have a
+  fixed order, so Jev is never asked and nothing is paid.
+
+Every request goes to `https://openrouter.ai/api/alpha/decisions`, for the model `typesafe/jev-1.13`.
+An answer that doesn't come from `typesafe/jev-1.13-20260917` is refused. The request tells OpenRouter
+to use only providers that don't keep or collect what you send.
 
 ## Alternative: Jev direct from TypeSafe
 
-Use this when you have a TypeSafe account and want no OpenRouter hop. Swap the builder and the key;
-the candidate function stays the same.
+Use this if you have an account at TypeSafe and don't want to go through OpenRouter. Your list of
+choices stays the same. Only the key and the builder change.
 
 ```bash
 uv sync --extra jev --group dev
@@ -144,32 +125,76 @@ export TYPESAFE_API_KEY=...   # your own key
 ```python
 from agentic_saga.agents import JevSettings, build_jev_driver
 
-driver = build_jev_driver(context, candidates, JevSettings.from_environment())
+driver = build_jev_driver(
+    context, build_order_concern_candidates, JevSettings.from_environment()
+)
 ```
 
-The direct route pins `jev-1.13.0` on `https://api.typesafe.ai` (override the version with
-`TYPESAFE_DEFAULT_MODEL`; moving aliases such as `jev-latest` are rejected).
+This asks version `jev-1.13.0` at `https://api.typesafe.ai`. To use another version, set
+`TYPESAFE_DEFAULT_MODEL` to its full name, with all three numbers. A name that can change its meaning,
+such as `jev-latest`, is refused.
 
-## What both Jev routes guarantee
+## When an answer from Jev is refused
 
-Both routes reject unknown or duplicate choices, malformed probabilities, non-finite confidence,
-low-confidence selections, private payloads, and stale proposals. A single legal candidate is
-selected locally without a paid request. Neither route retries a failed request, and in 0.2.0 the
-workflow doesn't either. Both classify provider failures the same way (429 is rate limited, other
-4xx is rejected, 5xx is a server error, timeouts are transport failures).
+This is the same for both ways to reach Jev. An answer is refused when:
 
-Install only the chosen transport and run its offline tests:
+- it picks something that isn't on your list;
+- Jev is less than 80% sure, or another choice scored higher (to ask for more than 80% on a risky
+  step, set `minimum_confidence` on that choice);
+- its numbers make no sense, for example because they don't add up to 1.
+
+Your list is refused when two choices have the same ID, when it offers a step that isn't allowed now,
+or when something in it looks like a card number, a password, or a key. That last check misses a lot
+(an email address gets through), so leave private data out yourself.
+
+In 0.2.0 a refused answer ends the job and the finished steps are undone. So does a request that fails
+or takes too long. Nothing is sent a second time. Temporal only notes `agent driver failed`. If you
+call the driver from your own code, the error's `category` also says why: too many requests (429),
+request refused (any other 4xx), server error (5xx), no connection or no answer in time, or an answer
+that was refused.
+
+To run the tests for both ways, without a key or a network:
 
 ```bash
-uv sync --extra jev-openrouter --group dev
-# or
-uv sync --extra jev --group dev
-
+uv sync --extra jev-openrouter --extra jev --group dev
 uv run pytest tests/unit/agents/test_choice.py tests/unit/agents/test_jev.py \
   tests/unit/agents/test_openrouter_decisions.py -q
 ```
 
-## Install and prove it offline
+## Another model, through Pydantic AI and OpenRouter
+
+Use this if you want the model to fill in the inputs of a step itself, instead of picking from a list
+that your app builds. It uses the same `OPENROUTER_API_KEY`.
+
+```bash
+uv sync --extra agent --group dev
+```
+
+```python
+from agentic_saga.agents import OpenRouterSettings, build_openrouter_driver
+
+driver = build_openrouter_driver(context, OpenRouterSettings.from_environment())
+activities = TemporalActivities(driver, registry, context.budget)
+```
+
+`context` and `registry` are the same as in the first example.
+
+On every turn the model is offered the steps that are allowed now. Once the final check has passed, it
+can also call `finish_saga`, which says that the job is done. It has nothing to call for an undo, or
+for asking a person. The workflow decides those two.
+
+The model gets a description of each step, never the code. If it answers `charge_payment(...)`, nothing
+is charged yet. The answer goes to the workflow, which checks it first and then runs the step. An
+answer with two steps in it is refused.
+
+The model has no other tools and no memory of its own, and its temperature is zero. If it answers with
+plain text, or names a step it wasn't offered, it is asked once more. So one turn makes at most two
+requests. A request that fails is not sent again, and in 0.2.0 that ends the job.
+
+The default model is `openai/gpt-oss-120b`. To use another one, set `OPENROUTER_MODEL`. A name that can
+point to a different model tomorrow, such as `openrouter/auto`, is refused.
+
+## Test without paying for a model
 
 ```bash
 uv sync --extra agent --group dev
@@ -177,58 +202,12 @@ uv run pytest tests/unit/agents tests/unit/temporal tests/integration/temporal -
 uv run python -m examples.ecommerce.eval
 ```
 
-The last command strictly validates all 24 transaction fixtures and makes no model or network call.
-The Pydantic AI/OpenRouter dependencies are optional; importing core Agentic Saga does not load
-them.
+The last command checks that 24 saved test cases are valid. None of these commands calls a model.
 
-## Pydantic AI planner with OpenRouter
+## Test a real model
 
-Use this when you want a model to fill in tool arguments itself instead of choosing from a list
-your app builds. It shares the same `OPENROUTER_API_KEY`.
-
-```python
-from agentic_saga.agents import OpenRouterSettings, build_openrouter_driver
-
-settings = OpenRouterSettings.from_environment()
-driver = build_openrouter_driver(context, settings)
-proposal = await driver.next_action(observation, eligible_descriptors)
-```
-
-`context` is the validated, public `SagaContext`. `observation` is the bounded view produced by the
-Temporal decision Activity. `eligible_descriptors` contains only capabilities whose prerequisites
-and call budgets currently pass.
-
-The native provider-visible surface is:
-
-- each currently eligible business tool;
-- `finish_saga(target_status="succeeded_verified", rationale=...)` only when fresh terminal proof
-  exists.
-
-There is no native `begin_compensation` or `escalate_to_human` tool. If the final check fails, the
-workflow undoes the finished steps by itself. If a step's result is unknown, the workflow settles
-that before the model chooses again. An undo that can't be confirmed stops the workflow at
-`HUMAN_REQUIRED`, and a validated Workflow Update resumes it once a verification Activity accepts the
-person's authorization. A forward step whose result stays unknown also ends at `HUMAN_REQUIRED`, but
-in 0.2.0 that job is closed and can't be resumed.
-
-Pydantic AI receives deferred schemas, never registered Python business callables. A native
-`charge_payment(...)` response therefore cannot charge anything. The adapter accepts exactly one
-deferred call, supplies host-owned proposal identity and current sequence, and returns a typed
-proposal to Temporal for deterministic revalidation.
-
-The adapter constructs a bare Pydantic AI `Agent` with no built-in tools, filesystem, subagents,
-planning, or memory; the only capability is a required tool call. Temperature is zero. If the model's
-answer doesn't fit the schema, it may correct it once, so there are at most two provider requests per
-agent turn. A request that fails is not retried, and in 0.2.0 that ends the job.
-
-The default model is pinned to `openai/gpt-oss-120b`. A moving OpenRouter route such as
-`openrouter/auto`, `openrouter/free`, or a `latest` alias is rejected.
-
-## Opt-in live model evaluation
-
-The live evaluator calls the real Pydantic AI/OpenRouter native-tool path with the same bounded
-observation shape used by the Temporal decision Activity. It does not run business Activities and
-does not claim transaction correctness.
+**This costs money.** It shows the model saved situations and compares its pick with the right one. No
+step is run, so it says nothing about whether payments and refunds work.
 
 ```bash
 cp .env.example .env
@@ -239,45 +218,40 @@ RUN_LIVE_MODEL_EVALS=1 uv run python -m examples.ecommerce.eval \
   --live --suite smoke --samples 1 --output .artifacts/eval
 ```
 
-The smoke suite makes one bounded decision request. `release` runs the three canonical corpus
-checkpoints where a model has a legal decision. `extended` runs all 18 model-relevant checkpoints;
-the six workflow-owned escalation fixtures are intentionally excluded.
+`smoke` asks about one situation, `release` about three, and `extended` about all 18 in which the model
+has something to decide. In the other six of the 24 cases the workflow decides, so there is nothing to
+ask.
 
-The report records the configured model/provider, selected native tool, correctness, latency, and
-token/cost data when the public adapter exposes it. The current adapter does not expose provider
-usage, so those fields remain `null` and the CLI says `usage=unavailable`. Provider failures are
-reported separately and never improve or reduce model-quality denominators. Artifacts contain no
-credentials or expected arguments.
+The report says which model you asked for, which step it picked, whether that was right, and how long
+it took. Tokens and cost are not known yet: those fields are empty, and the command prints
+`usage=unavailable`. A request that failed is counted apart and changes neither the model's score nor
+the number of cases behind it. The report never contains your key.
 
-Live evaluation requires both `RUN_LIVE_MODEL_EVALS=1` and `OPENROUTER_API_KEY`. Ordinary tests do
-not load `.env` and do not make network calls.
+It runs only when both `RUN_LIVE_MODEL_EVALS=1` and `OPENROUTER_API_KEY` are set. The ordinary tests
+don't read `.env` and don't call a model.
 
-## Safety boundary
+## Who decides what
 
-The agent may:
+The model may:
 
-- select one advertised business tool and provide schema-valid public arguments;
-- propose `succeeded_verified` only when the workflow advertises verified finish.
+- pick one of the steps it was offered, and, through Pydantic AI, fill in its inputs;
+- say that the job is done, once the final check has passed.
 
-The Temporal workflow alone may:
+Only the workflow may:
 
-- accept or reject stale and ineligible proposals;
-- assign stable provider idempotency identity;
-- run each step, and send a failed one once more;
-- reconcile an unknown effect before continuing;
-- record compensation obligations and unwind them in reverse order;
-- enter `HUMAN_REQUIRED` and verify an authorization-bound resolution;
-- assign final workflow status.
+- refuse a pick that is out of date or not allowed;
+- give each step the ID by which a service recognizes a repeated request;
+- run a step, and send a failed one once more;
+- find out what happened when a reply is lost, before the job goes on;
+- remember what has to be undone, and undo it, last step first;
+- wait for a person, and accept an approval after your sign-off function has checked it;
+- say how the job ended.
 
-## Honest limits
+## What to keep in mind
 
-- Model evaluation demonstrates decision behavior on a fixed public corpus, not universal model
-  reliability.
-- Temporal provides durable execution, not external exactly-once semantics. Providers still need
-  durable idempotency and authoritative reconciliation.
-- Compensation is a business action, not database rollback. It can fail and require a verified
-  operator decision.
-- What 0.2.0 does in each failure case is in
-  [When something goes wrong](integration.md#when-something-goes-wrong).
-- Model/provider identity is configured identity unless the provider response exposes a separately
-  authenticated returned identity.
+- A good score in the test above covers 18 saved situations. It doesn't tell you how the model does in
+  yours.
+- Temporal can't make sure that an outside service does something only once. The service has to
+  recognize a repeated ID and be able to say whether a step happened.
+- An undo is a new action, such as a refund. It can fail, and then a person has to step in.
+- The report names the model you asked for. It doesn't prove which model answered.

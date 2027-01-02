@@ -6,6 +6,10 @@ step. The Workflow also decides everything that should not be left to a model: w
 again, what to undo and in which order, the limits on a job, whether the job really finished, and
 when to stop and wait for a person.
 
+The Workflow itself never talks to the outside world. Asking the model, charging a card, or looking up
+a payment is done by an **Activity**: a function that the Workflow starts, and whose result Temporal
+writes down.
+
 This page is for developers who want the details. For the exact rules see the
 [Temporal safety contract](temporal-safety-contract.md). For running it see
 [operations](operations.md). If you have not seen the demo yet, start with the
@@ -42,8 +46,8 @@ the same request once more, with the same ID. If that fails too, it asks the pro
 
 When the job can't be proven complete, the Workflow undoes every confirmed step in reverse order. If
 an undo can't be confirmed, it waits for an authorized person.
-[When something goes wrong](integration.md#when-something-goes-wrong) lists every case, and what
-version 0.2.0 can't do yet.
+[When something goes wrong](integration.md#when-something-goes-wrong) says what happens when a step,
+an undo, a worker, or the AI fails, and what version 0.2.0 can't do yet.
 
 ## What is a Saga?
 
@@ -57,9 +61,7 @@ undo action (a "compensation"):
 | Charge payment | Refund payment |
 | Schedule fulfillment | Cancel fulfillment |
 
-If fulfillment fails after the first two actions succeeded, the Saga undoes them, last one first. If
-a provider's reply is lost, the request is sent once more with the same ID. If that fails too, the
-Saga asks the provider what happened instead of guessing.
+If fulfillment fails after the first two actions succeeded, the Saga undoes them, last one first.
 
 ## Why let an agent choose the steps?
 
@@ -113,8 +115,7 @@ The executable behavior includes four scenarios:
 
 - verified happy path;
 - fulfillment rejection with automatic `cancel -> refund -> release`;
-- lost payment response: the payment is sent twice with the same ID, the fake payment service
-  recognizes it, and the customer is charged once; and
+- lost payment response, where the customer is still charged only once; and
 - unresolved refund compensation that pauses for a verified human resolution.
 
 Run all four through Temporal's isolated time-skipping test server:
@@ -321,8 +322,7 @@ the model you chose is sent that message too.
   deterministic and replayable.
 - Activities are **at least once**. Every effect integration must use the stable operation identity
   for provider idempotency or fencing and implement authoritative reconciliation.
-- A lost reply does not count as success or failure. The Workflow sends the request once more with
-  the same ID. If that fails too, it asks the provider before it goes on.
+- A lost reply does not count as success or failure. [The flow](#the-flow) says what happens then.
 - `SUCCEEDED_VERIFIED` requires fresh proof. Failed proof starts compensation.
 - An undo that can't be confirmed waits at `HUMAN_REQUIRED`; it never guesses.
 - A human Update is accepted only after an application-owned verification Activity authenticates
