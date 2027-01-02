@@ -1,9 +1,13 @@
 # Temporal safety contract
 
-TL;DR: the agent may choose only among currently eligible tools. A deterministic Temporal Workflow
-validates that choice, records state, executes I/O through Activities, compensates confirmed effects
-in reverse order, and pauses for an authenticated human only when automation cannot prove a safe
-next step.
+This page lists the exact rules the library keeps, and the test behind each one. It is written for
+developers who know Temporal.
+
+In short: the agent can only pick from the steps allowed right now. The Temporal Workflow checks the
+pick, records it, runs the step as an Activity, and undoes finished steps in reverse order. It waits
+for a person only when it can't confirm an undo, and your app has to check who that person is.
+[When something goes wrong](integration.md#when-something-goes-wrong) says what version 0.2.0 does
+when a step, an undo, a worker, or the AI fails, and what it can't do yet.
 
 ## Exact v0.2 claims
 
@@ -14,7 +18,8 @@ Agentic Saga provides:
 - a bounded agent-decision Activity;
 - deterministic tool eligibility and proposal validation;
 - at-least-once effect execution with stable operation identity;
-- reconciliation before retry or compensation after ambiguity;
+- after a failed or lost step, one more request with the same identity, then reconciliation before
+  anything is undone;
 - reverse-order compensation for confirmed effects;
 - authenticated, sequence-bound human resolution; and
 - a redacted, domain-neutral trace projection.
@@ -47,7 +52,9 @@ flowchart TD
     F["forward work"] -->|"when final proof succeeds"| S["succeeded_verified"]
     F -->|"when the goal becomes unreachable"| C["compensation in reverse dependency order"]
     C -->|"when every journaled undo has a confirmed outcome"| CV["compensated_verified"]
-    C -->|"when an undo remains unresolved"| H["human_required"]
+    C -->|"when an undo remains unresolved"| H["human_required, waiting"]
+    H -->|"when a person confirms the undo"| C
+    C -->|"when everything is undone, but a step's result stayed unknown"| HC["human_required, closed"]
 ```
 
 A confirmed outcome is a provider receipt, a reconciliation that confirms the undo, or a verified
@@ -55,8 +62,10 @@ human resolution. `compensated_verified` rests on those per-step outcomes; the
 `compensation_completed` event that precedes it records that the journaled compensations ran in
 reverse order and is not an invariant evaluation.
 
-An ordinary business failure does not require a human. The Workflow compensates automatically.
-Human escalation begins only after reconciliation cannot prove a safe automatic action.
+An ordinary business failure does not require a human. The Workflow compensates automatically. It
+waits for a human when an undo fails twice and reconciliation can't confirm it. A Workflow that ends
+as `human_required` because a forward step's result stayed unknown is closed, and nothing can resume
+it.
 
 ## At-least-once boundary
 
@@ -64,12 +73,13 @@ Temporal may deliver an Activity more than once. The Activity request carries st
 and operation identity. A provider adapter must treat the same identity plus the same command as
 the same logical effect and reject identity reuse with a different command.
 
-A successful effect returns a typed receipt. A lost response produces an unknown outcome, not a
-guessed success or failure. Reconciliation can establish:
+A successful effect returns a typed receipt. If an Activity fails or its reply is lost, version 0.2.0
+sends the same request once more with the same identity. If that fails too, it reconciles once.
+Reconciliation can establish that:
 
-- the effect occurred, with the receipt needed to continue or compensate;
-- no effect occurred, so a same-identity retry is safe; or
-- the result remains unknown, so automatic work must stop.
+- the effect occurred, so the job continues with the receipt;
+- no effect occurred, so the finished steps are undone; or
+- the result remains unknown, so the finished steps are undone and the job ends as `human_required`.
 
 Compensation is also at least once and needs the same idempotency and reconciliation discipline.
 
@@ -81,7 +91,9 @@ Compensation is also at least once and needs the same idempotency and reconcilia
 Before an Update is accepted, the application-owned verifier must authenticate the person,
 authorize access to the Saga, and bind the decision to the unresolved operation. The Workflow
 rejects stale event sequences and state-incompatible decisions. An accepted decision is recorded
-in history and resumes compensation.
+in history and resumes compensation. Send one at a time: in version 0.2.0, a second one that arrives
+while the first is being checked jams the Workflow
+([how to free it](operations.md#two-approvals-at-once)).
 
 ## Data boundary
 
@@ -147,7 +159,7 @@ The root package exposes the curated typed client and contract surface: `SagaGoa
 `query_saga_state`, and `resolve_human_compensation`, plus the manifest contracts and related typed
 results.
 
-The `agentic_saga.temporal` package additionally exposes the integration Legos:
+The `agentic_saga.temporal` package additionally exposes what you need to connect your app:
 `TemporalActivities`, `build_worker`, `connect_local_client`, `connect_cloud_client`,
 `TemporalCloudConfig`, and `project_run_trace`. The compatibility name `connect_client` is
 local-development only and rejects remote targets.
@@ -161,5 +173,5 @@ The unpublished pre-1.0 durability implementation and its compatibility APIs wer
 Temporal is the sole durability engine. There is no dual write, migration utility, or fallback
 runtime.
 
-See [Operations](operations.md) for deployment, privacy, monitoring, incident handling, and release
-evidence.
+See [Operations](operations.md) for deployment, privacy, monitoring, and incident handling, and
+[PROVENANCE.md](../PROVENANCE.md) for how a release is checked.

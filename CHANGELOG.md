@@ -6,6 +6,13 @@ All notable changes to Agentic Saga are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The docs now say what 0.2.0 does when something goes wrong.** They said a lost reply is looked up
+  before anything is sent again. In 0.2.0 the same request is sent once more, with the same ID, and
+  the lookup comes after that. [When something goes wrong](docs/integration.md#when-something-goes-wrong)
+  says what happens when a step, an undo, a worker, or the AI fails.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

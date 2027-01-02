@@ -1,8 +1,8 @@
 # Getting started for developers
 
-TL;DR: by the end you will have a working checkout, the full Python check passing, the demo running
-in your browser, and one small tested change made. It takes about 10 minutes. Every command here
-was run from a fresh clone on an Apple silicon Mac on 2026-10-15; the times are from that run.
+By the end you will have a working checkout, the full Python check passing, the demo running
+in your browser, and one small tested change made. It takes about 10 minutes. The times on this page
+are from a fresh clone on an Apple silicon Mac on 2026-10-15.
 
 ## 1. Prerequisites
 
@@ -32,14 +32,9 @@ uv run poe gate            # 1 min 7 s to 1 min 17 s
 (grade A everywhere), the offline tests, the Temporal tests, and two branch-coverage checks (90%
 minimum on the library and on the release scripts). It stops at the first failure.
 
-Success ends like this (about 950 offline tests, 39 Temporal tests, 65 release-script tests):
+When everything passes, the last line is the coverage of the release scripts:
 
 ```text
-Poe => python -m scripts.release_runner --check-python-coverage .coverage.json
-core branch coverage: 90.655%
-...
-============================== 65 passed in 0.87s ==============================
-Poe => python -m scripts.release_runner --check-release-coverage .coverage-release-scripts.json
 release-script branch coverage: 90.909%
 ```
 
@@ -70,14 +65,14 @@ It also prints a harmless `WARN ... Temporal Server 1.16.0 or newer` line. Read
 [examples/quickstart/trip.py](../examples/quickstart/trip.py) top to bottom: it is the whole API in
 one file.
 
-The browser demo triages a customer's stuck-order concern (or politely declines non-order prompts)
-and shows each step live on a throwaway Temporal server:
+The browser demo reads a customer's message about a missing order and shows each step live on a
+throwaway Temporal server. A message that isn't about an order gets a polite reply instead:
 
 ```bash
 uv run poe demo                 # opens your browser; add --no-open to skip that
-uv run poe demo not-an-order    # polite decline: 0 workflows started, 0 tool calls
+uv run poe demo not-an-order    # polite reply, nothing started
 uv run poe demo happy-path      # other scenarios: lost-response, compensation-failure
-uv run poe demo-checkout        # classic 4-scenario checkout demo
+uv run poe demo-checkout        # the checkout example
 ```
 
 `uv run poe demo` prints `Live run finished: compensated_verified. Press Ctrl+C to stop the page.`
@@ -92,11 +87,13 @@ after ~11 seconds. Press Ctrl+C to stop it. See
 | `src/agentic_saga/contracts/` | Typed, size-limited values that cross every boundary: tool calls, outcomes, budgets, traces, redaction |
 | `src/agentic_saga/temporal/` | The Workflow (checks each proposal, enforces limits, undoes newest-first), the Activities that call the agent and your tools, client and Worker helpers, the journal |
 | `src/agentic_saga/agents/` | Decision adapters: Pydantic AI through OpenRouter, Jev, OpenRouter Decisions |
+| `src/agentic_saga/triage.py` | Reads a free-form message first and declines it if the job doesn't apply |
 | `src/agentic_saga/manifest.py` | Loads and checks `saga.yaml` |
 | `src/agentic_saga/demo/` | The local replay server and the built web UI it serves (`static/`, generated, see section 6) |
 | `src/agentic_saga/cli/` | The `agentic-saga demo` command |
 | `examples/quickstart/` | `trip.py`: the minimal end-to-end example |
-| `examples/ecommerce/` | The full checkout example: simulated providers, scripted agent, `live.py` (the `poe demo` command), evaluation |
+| `examples/order_concern/` | The customer-support example that `poe demo` runs |
+| `examples/ecommerce/` | The checkout example: simulated providers, scripted agent, `live.py` (the `poe demo-checkout` command), evaluation |
 | `web/flight-recorder/` | The React + Vite replay UI. Source in `src/`, browser tests in `e2e/` |
 | `tests/unit/` | Fast tests, grouped like `src/agentic_saga/` |
 | `tests/integration/` | Cross-module tests: CLI, manifest, examples, the Workflow on Temporal |
@@ -135,24 +132,22 @@ The task: let the trip example finish successfully when the trip confirmation pa
 
    ```text
    E       TypeError: run_trip() got an unexpected keyword argument 'confirmed'
-   1 failed, 2 deselected in 0.49s
    ```
 
 4. Make it pass in `examples/quickstart/trip.py`: add a `confirmed: bool = False` field to
    `FakeTripCheck` and return `TripCheck(verified=self.confirmed)`; pass `confirmed` through
-   `build_registry(...)`; and give `run_trip` a keyword-only `confirmed: bool = False`. Rerun the
-   same command: `3 passed` once you drop the `-k` filter.
-5. Format, then run the full check:
-
-   ```bash
-   uv run ruff format .
-   uv run poe gate
-   ```
+   `build_registry(...)`; and give `run_trip` a keyword-only `confirmed: bool = False`. Run the same
+   command again, this time without `-k confirmation_passes`. Now every test in the file passes.
+5. Format your code: `uv run ruff format .`
+6. [The guide](integration.md#2-the-smallest-complete-program) shows `build_registry` and the lines
+   that start the job. Copy your new versions of both into it. A test checks that the guide and the
+   example match.
+7. Run the full check: `uv run poe gate`
 
 Other changes follow the same loop. Workflow behavior gets a test in `tests/unit/temporal/` or
 `tests/integration/temporal/`, or a new scenario in `tests/bdd/features/ecommerce_saga.feature`.
-If you change the README, `tests/test_readme_contract.py` checks its section order, example output,
-and links, so update it in the same change.
+If you change the README, `tests/test_readme_contract.py` checks its length, its sections, its code,
+and its links, so update it in the same change.
 
 ## 6. Changing the web UI
 
@@ -166,9 +161,9 @@ npx --yes pnpm@11.5.0 exec playwright install chromium   # once per machine
 npx --yes pnpm@11.5.0 gate                          # 24 s
 ```
 
-`pnpm gate` runs Biome lint, TypeScript, Vitest with coverage (204 tests), the asset-sync script's
-own tests, the Vite build, `assets:check`, and Playwright browser tests (27, desktop and mobile
-Chromium). Success ends with `27 passed`.
+`pnpm gate` runs Biome lint, TypeScript, Vitest with coverage, the asset-sync script's own tests, the
+Vite build, `assets:check`, and Playwright browser tests in a desktop and a mobile Chromium. When
+everything passes, it ends with the number of browser tests that passed.
 
 The edit loop:
 
@@ -219,6 +214,43 @@ and npm dependencies every Monday.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the short version of these rules and
 [SECURITY.md](../SECURITY.md) to report a vulnerability privately.
+
+## 9. Check a release
+
+You need this only when you make a release. Neither command publishes anything.
+
+Commit your work first: the package is built from your last commit, and the second command fails when
+there are uncommitted changes. You also need Node 24 and the two installs from
+[section 6](#6-changing-the-web-ui). If an older build is still in the `dist/` folder, delete that
+folder.
+
+```bash
+# Build the package, install it, and try it
+uv run poe release-candidate
+
+# Run all checks again, try the package you just built, and print each result
+AGENTIC_SAGA_RELEASE_ARTIFACTS="$PWD/dist/release" \
+AGENTIC_SAGA_RELEASE_WHEELHOUSE="$PWD/dist/release/wheelhouses/3.13" \
+  uv run python scripts/measure_release.py
+```
+
+The two settings in front of the second command tell it where the first one put the package, and the
+packages that it needs. They have to be full paths. `$PWD` is the folder you are in, so run both
+commands in the main folder of the repository. A release has to pass all of this:
+
+| What is checked | What is needed |
+| --- | --- |
+| Branch coverage of the library, the release scripts, and the web UI | At least 90% each |
+| Python complexity | Grade A from Xenon |
+| The web UI in a browser | Its tests pass |
+| Temporal | It is one of the library's dependencies, and its tests pass |
+| The engine that the library had before Temporal | It is gone |
+| The public functions and types | They can be imported |
+| The package | It builds and installs, and `agentic-saga demo` starts from it |
+
+CI runs the same checks on every pull request. It also runs the browser tests on the installed
+package, where opening a page may take at most 2 seconds (p95 of 10 page loads).
+[PROVENANCE.md](../PROVENANCE.md) says which files and versions are pinned.
 
 ## Troubleshooting
 
