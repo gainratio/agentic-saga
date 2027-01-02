@@ -167,7 +167,9 @@ describe("live run view", () => {
       expect(section.textContent).not.toMatch(JARGON);
       if (count === mapped.events.length) {
         expect(screen.getByLabelText("Customer message")).toHaveTextContent("order_8841");
-        expect(screen.getByLabelText("How the four parts work together")).toBeVisible();
+        const parts = screen.getByLabelText("How the four parts work together");
+        expect(parts).toHaveTextContent("Here a simple word check does this, not an AI.");
+        expect(parts).toHaveTextContent("Here a script picks. In your own app, an AI can.");
         expect(screen.getByRole("status", { name: "Result" })).toHaveTextContent(
           "No duplicate shipment went out.",
         );

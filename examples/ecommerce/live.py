@@ -47,12 +47,20 @@ type TracePublisher = Callable[[RunTrace], None]
 _MAX_STEP_DELAY: Final[float] = 10.0
 _MAX_PORT: Final[int] = 65535
 _SKIPPABLE_QUERY_ERRORS: Final[frozenset[RPCStatusCode]] = frozenset(
-    {RPCStatusCode.NOT_FOUND, RPCStatusCode.CANCELLED, RPCStatusCode.DEADLINE_EXCEEDED}
+    {
+        RPCStatusCode.NOT_FOUND,
+        RPCStatusCode.CANCELLED,
+        RPCStatusCode.DEADLINE_EXCEEDED,
+        # On a busy computer the demo's own worker can go quiet for a while.
+        RPCStatusCode.FAILED_PRECONDITION,
+    }
 )
 _STORIES: Final[dict[ScenarioName, str]] = {
     ScenarioName.BUSINESS_FAILURE: "delivery fails after payment, so earlier steps are undone",
     ScenarioName.HAPPY_PATH: "every step works",
-    ScenarioName.LOST_RESPONSE: "the payment reply is lost and is reconciled, not repeated",
+    ScenarioName.LOST_RESPONSE: (
+        "the payment gets no reply, not even on a second try, so the run asks if it went through"
+    ),
     ScenarioName.COMPENSATION_FAILURE: "the refund cannot be proven, so a person must decide",
 }
 

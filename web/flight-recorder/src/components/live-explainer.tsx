@@ -20,11 +20,11 @@ const FOUR_LAYERS = [
   {
     title: "1. Customer message check",
     detail:
-      "Language model accepts stuck-order requests, or politely replies when a prompt is not an order issue.",
+      "Goes ahead if the message is about a stuck order, and replies politely if it isn't. Here a simple word check does this, not an AI.",
   },
   {
     title: "2. Step chooser",
-    detail: "Constrained decision engine (Jev) selects one allowed step at a time.",
+    detail: "Picks one allowed step at a time. Here a script picks. In your own app, an AI can.",
   },
   {
     title: "3. State tracker",
@@ -94,9 +94,9 @@ function OrderConcernIntro() {
     <>
       <p className={styles.intro}>
         A customer writes in about a paid order that hasn't arrived. An AI agent (software that
-        carries out tasks for you) checks that the message is really an order issue, picks one
-        allowed fix step at a time, and automatically undoes every step newest-first if the depot
-        finds the original parcel is already on the delivery truck.
+        carries out tasks for you) fixes it, one allowed step at a time. If the depot then finds the
+        original parcel already on the delivery truck, this tool undoes the finished steps, newest
+        first.
       </p>
       <figure aria-label="Customer message" className={styles.promptBox}>
         <figcaption>Customer message</figcaption>

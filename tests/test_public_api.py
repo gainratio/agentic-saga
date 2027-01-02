@@ -22,7 +22,7 @@ _REQUIRED = frozenset(
     }
 )
 _LEGACY = frozenset({"SagaDefinition", "SagaRuntime", "compose_runtime"})
-_TEMPORAL_LEGOS = frozenset(
+_TEMPORAL_EXPORTS = frozenset(
     {"TemporalActivities", "build_worker", "connect_client", "project_run_trace"}
 )
 
@@ -42,6 +42,6 @@ def test_legacy_runtime_packages_are_absent() -> None:
         assert not tuple((package / name).glob("*.py"))
 
 
-def test_temporal_package_exports_integration_legos() -> None:
-    assert frozenset(temporal.__all__) >= _TEMPORAL_LEGOS
-    assert all(callable(getattr(temporal, name)) for name in _TEMPORAL_LEGOS)
+def test_temporal_package_exports_what_a_worker_needs() -> None:
+    assert frozenset(temporal.__all__) >= _TEMPORAL_EXPORTS
+    assert all(callable(getattr(temporal, name)) for name in _TEMPORAL_EXPORTS)
