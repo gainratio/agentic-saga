@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal, Self, cast
+from typing import Literal, Self, cast, get_type_hints
 
 import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
@@ -336,6 +336,41 @@ def _forward(name: str = "charge") -> ToolActivityRequest:
         declared_compensation_tool=None if kind == "read" else "refund",
     )
     return ToolActivityRequest(forward=request)
+
+
+def _undo() -> ToolActivityRequest:
+    request = CompensationActivityRequest(
+        identity=_identity(Direction.COMPENSATION),
+        tool_name="refund",
+        arguments={"amount": 7},
+        compensates_operation_id=_identity(Direction.FORWARD).operation_id,
+        forward_receipt={"charge_id": "charge_1"},
+    )
+    return ToolActivityRequest(compensation=request)
+
+
+def _in_the_words_of_0_2_0(request: ToolActivityRequest) -> dict[str, object]:
+    """Ask what became of a step or an undo with the fields that 0.2.0 sends."""
+    content = request.content().model_dump(mode="json")
+    return {
+        "forward_identity": _identity(Direction.FORWARD),
+        "tool_name": content["tool_name"],
+        "arguments": content["arguments"],
+        "correlation_id": content["identity"]["operation_id"],
+        "declared_kind": "effect",
+        "declared_compensation_tool": "refund",
+        "compensation": content if request.is_undo() else None,
+    }
+
+
+def _as_its_worker_reads_it[RequestT](
+    call: Callable[[RequestT], Awaitable[object]], sent: object
+) -> RequestT:
+    converter = pydantic_data_converter.payload_converter
+    (read,) = converter.from_payloads(
+        converter.to_payloads([sent]), [get_type_hints(call)["request"]]
+    )
+    return cast(RequestT, read)
 
 
 _FIRST_SENT = datetime(2026, 1, 1, 12, tzinfo=UTC)
@@ -839,21 +874,30 @@ async def test_reconciliation_maps_every_provider_outcome(
 async def test_a_question_about_an_undo_comes_with_the_receipt_of_the_step() -> None:
     adapter = RecordingEffectAdapter(ReconcileEffectConfirmed(receipt={"refunded": True}))
     activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
-    undo = CompensationActivityRequest(
-        identity=_identity(Direction.COMPENSATION),
-        tool_name="refund",
-        arguments={"amount": 7},
-        compensates_operation_id=_identity(Direction.FORWARD).operation_id,
-        forward_receipt={"charge_id": "charge_1"},
-    )
+    undo = _undo()
 
-    await activities.reconcile(ToolActivityRequest(compensation=undo, delivery_attempt=3))
+    await activities.reconcile(undo.model_copy(update={"delivery_attempt": 3}))
 
     command, context = adapter.reconciliations[0]
     assert command == Command(amount=7)
-    assert context.operation_id == undo.identity.operation_id
+    assert context.operation_id == undo.identity().operation_id
     assert context.forward_receipts == ({"charge_id": "charge_1"},)
     assert context.delivery_attempt == 3
+
+
+@pytest.mark.parametrize("about", [_forward(), _undo()], ids=["a step", "an undo"])
+async def test_a_question_that_0_2_0_asked_gets_its_answer(about: ToolActivityRequest) -> None:
+    """While the workers are updated one by one, an old one asks and a new one answers."""
+    adapter = RecordingEffectAdapter(ReconcileEffectConfirmed(receipt={"found": True}))
+    activities = TemporalActivities(RecordingAgent(), _registry(adapter), _budget())
+    question = _as_its_worker_reads_it(activities.reconcile, _in_the_words_of_0_2_0(about))
+
+    answer = await activities.reconcile(question)
+
+    command, context = adapter.reconciliations[0]
+    assert command == Command(amount=7)
+    assert context.operation_id == about.identity().operation_id
+    assert answer.receipt == {"found": True}
 
 
 @pytest.mark.parametrize(

@@ -439,6 +439,34 @@ class ToolActivityRequest(_Contract):
         return self.compensation is not None
 
 
+class EarlierQuestion(_Contract):
+    """How 0.2.0 asks what became of a step or an undo.
+
+    While workers are updated one by one, an old one asks and a new one has to answer: 0.2.0 asks
+    only once, and then closes the run.
+    """
+
+    forward_identity: ActivityIdentity
+    tool_name: _Name
+    arguments: JsonObject
+    correlation_id: OperationId
+    declared_kind: Literal["read", "effect"]
+    declared_compensation_tool: _Name | None = None
+    compensation: CompensationActivityRequest | None = None
+
+    def as_request(self) -> ToolActivityRequest:
+        if self.compensation is not None:
+            return ToolActivityRequest(compensation=self.compensation)
+        step = ForwardActivityRequest(
+            identity=self.forward_identity,
+            tool_name=self.tool_name,
+            arguments=self.arguments,
+            declared_kind=self.declared_kind,
+            declared_compensation_tool=self.declared_compensation_tool,
+        )
+        return ToolActivityRequest(forward=step)
+
+
 class ToolActivityResult(_Contract):
     """The outcome of one step or undo, with its receipt as it came."""
 

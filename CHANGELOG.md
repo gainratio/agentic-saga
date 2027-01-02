@@ -19,10 +19,11 @@ not have to let them finish first. Three exceptions:
 - A run that is already undoing its other steps because one stayed unclear closes as
   `human_required`, as in 0.2.0.
 
-Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
-was started by this version. Such a run waits until an updated worker picks it up. Don't let old and
-new workers run side by side for long: a 0.2.0 worker still leaves out part of the receipts of the
-steps it runs, and then a person may have to help with an undo.
+Update your workers first, then the programs that start runs. You can update one worker after the
+other, but finish within a few minutes. A 0.2.0 worker can't read a run that this version started, or
+a step of a run that an updated worker looks after. It sends nothing then, and an updated worker has
+to do it. A step waits a minute or more for that each time. If its ten minutes run out, the run waits
+for a person, or undoes its finished steps.
 
 ### What you have to change
 

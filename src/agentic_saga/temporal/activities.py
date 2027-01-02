@@ -53,6 +53,7 @@ from agentic_saga.temporal.contracts import (
     AgentDecisionRequest,
     AgentDecisionResult,
     CompensationActivityRequest,
+    EarlierQuestion,
     ReconciliationActivityResult,
     ToolActivityRequest,
     ToolActivityResult,
@@ -109,8 +110,12 @@ class TemporalActivities:
         return result
 
     @activity.defn(name=RECONCILIATION_ACTIVITY)
-    async def reconcile(self, request: ToolActivityRequest) -> ReconciliationActivityResult:
+    async def reconcile(
+        self, request: ToolActivityRequest | EarlierQuestion
+    ) -> ReconciliationActivityResult:
         """Ask the provider what became of one step or undo. This sends nothing."""
+        if isinstance(request, EarlierQuestion):
+            request = request.as_request()
         prepared = _prepare(self._registry, request)
         if isinstance(prepared, str):
             return ReconciliationActivityResult.unresolved("unsupported", prepared)
