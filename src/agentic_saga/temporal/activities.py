@@ -7,6 +7,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from agentic_saga.contracts.actions import AgentProposal, ToolCall
 from agentic_saga.contracts.common import (
     JsonObject,
     JsonPayloadError,
@@ -58,7 +59,7 @@ from agentic_saga.temporal.contracts import (
 from agentic_saga.temporal.workflow import (
     AGENT_DECISION_ACTIVITY,
     BUSINESS_TOOL_ACTIVITY,
-    LIMITS_DO_NOT_MATCH,
+    LIMITS_TOO_HIGH,
     PROVIDER_BUSY,
     RECONCILIATION_ACTIVITY,
 )
@@ -87,11 +88,12 @@ class TemporalActivities:
 
     @activity.defn(name=AGENT_DECISION_ACTIVITY)
     async def decide(self, request: AgentDecisionRequest) -> AgentDecisionResult:
-        _require_same_limits(request, self._budget)
+        _refuse_higher_limits(request, self._budget)
         observation = _observation(request, self._budget)
         tools = _descriptors(request, self._registry)
         try:
             proposal = await self._driver.next_action(observation, tools)
+            _require_runnable(proposal, request, self._registry)
             return AgentDecisionResult(proposal=proposal)
         except Exception:  # External driver boundary must not serialize provider details.
             _raise_activity_failure("agent driver failed", "AgentDriverFailure")
@@ -126,19 +128,30 @@ class TemporalActivities:
         return await _invoke_reconciliation(effect, command, context)
 
 
-def _require_same_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:
-    """Refuse a run whose limits are not the Worker's, while there is nothing to undo yet."""
-    run = (request.remaining_turns, request.remaining_tool_calls)
-    worker = (budget.turn_limit, budget.tool_call_limit)
-    if request.state.total_event_count > 1 or run == worker:
+def _refuse_higher_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:
+    """Refuse a run that asks for more than its Worker allows, before there is work to undo."""
+    turns, calls = request.remaining_turns, request.remaining_tool_calls
+    allowed = turns <= budget.turn_limit and calls <= budget.tool_call_limit
+    if allowed or request.state.total_event_count > 1:
         return
     raise ApplicationError(
-        f"This run was started with {run[0]} turns and {run[1]} tool calls, but its worker "
-        f"allows {worker[0]} and {worker[1]}. Nothing was done. Give both the same numbers, for "
-        "example from the same saga.yaml.",
-        type=LIMITS_DO_NOT_MATCH,
+        f"This run asks for {turns} turns and {calls} tool calls, but its worker allows only "
+        f"{budget.turn_limit} and {budget.tool_call_limit}. Nothing was done. Lower the run's "
+        "numbers, or raise the worker's, for example in saga.yaml.",
+        type=LIMITS_TOO_HIGH,
         non_retryable=True,
     )
+
+
+def _require_runnable(
+    proposal: AgentProposal, request: AgentDecisionRequest, registry: ToolRegistry
+) -> None:
+    """Raise if the step is not on offer or refuses its arguments: the agent is asked again."""
+    if not isinstance(proposal, ToolCall):
+        return
+    if proposal.tool_name not in request.available_tools:
+        raise UnknownToolError(proposal.tool_name)
+    _validated_command(registry, proposal.tool_name, proposal.arguments)
 
 
 def _observation(request: AgentDecisionRequest, budget: ExecutionBudget) -> SagaObservation:

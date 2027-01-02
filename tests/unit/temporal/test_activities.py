@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, cast
 
@@ -97,6 +98,24 @@ class RecordingAgent:
             arguments={"amount": 1},
             based_on_saga_seq=observation.saga_seq,
             rationale="Use the eligible capability.",
+        )
+
+
+@dataclass(frozen=True)
+class CarelessAgent:
+    tool_name: str
+    arguments: JsonObject
+
+    async def next_action(
+        self, observation: SagaObservation, available_tools: Sequence[ToolDescriptor]
+    ) -> AgentProposal:
+        del available_tools
+        return ToolCall(
+            proposal_id="proposal_12345678",
+            tool_name=self.tool_name,
+            arguments=self.arguments,
+            based_on_saga_seq=observation.saga_seq,
+            rationale="Use a capability in a way it does not work.",
         )
 
 
@@ -210,7 +229,7 @@ def _budget() -> ExecutionBudget:
     )
 
 
-def _decision_request(*, event_count: int = 9) -> AgentDecisionRequest:
+def _decision_request() -> AgentDecisionRequest:
     event = WorkflowEvent(
         seq=1,
         kind="started",
@@ -224,7 +243,7 @@ def _decision_request(*, event_count: int = 9) -> AgentDecisionRequest:
         completed_tools=(),
         tool_call_counts=(ToolCallCount(tool_name="lookup", count=1),),
         compensation_count=0,
-        total_event_count=event_count,
+        total_event_count=1,
         remaining_turns=4,
         remaining_tool_calls=3,
     )
@@ -292,8 +311,8 @@ async def test_decision_receives_bounded_public_evidence_and_exact_descriptors()
     assert [tool.kind for tool in tools] == ["read", "effect"]
 
 
-@pytest.mark.parametrize(("turns", "tool_calls"), [(4, 2), (5, 3)])
-async def test_limits_that_differ_from_the_runs_are_refused_at_its_first_decision(
+@pytest.mark.parametrize(("turns", "tool_calls"), [(3, 3), (4, 2)])
+async def test_a_run_that_asks_for_more_than_its_worker_allows_is_refused_at_the_start(
     turns: int, tool_calls: int
 ) -> None:
     driver = RecordingAgent()
@@ -301,23 +320,45 @@ async def test_limits_that_differ_from_the_runs_are_refused_at_its_first_decisio
     activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), budget)
 
     with pytest.raises(ApplicationError, match="Nothing was done") as refused:
-        await activities.decide(_decision_request(event_count=1))
+        await activities.decide(_decision_request())
 
-    assert refused.value.type == "LimitsDoNotMatch"
+    assert refused.value.type == "LimitsTooHigh"
     assert refused.value.non_retryable
-    assert "started with 4 turns and 3 tool calls" in str(refused.value)
-    assert f"allows {turns} and {tool_calls}" in str(refused.value)
+    assert "asks for 4 turns and 3 tool calls" in str(refused.value)
+    assert f"allows only {turns} and {tool_calls}" in str(refused.value)
     assert driver.calls == []
 
 
-async def test_equal_limits_let_the_first_decision_through() -> None:
+@pytest.mark.parametrize(("turns", "tool_calls"), [(4, 3), (5, 4)])
+async def test_a_run_may_ask_for_what_its_worker_allows_or_less(
+    turns: int, tool_calls: int
+) -> None:
     driver = RecordingAgent()
-    budget = _budget().model_copy(update={"turn_limit": 4, "tool_call_limit": 3})
+    budget = _budget().model_copy(update={"turn_limit": turns, "tool_call_limit": tool_calls})
     activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), budget)
 
-    await activities.decide(_decision_request(event_count=1))
+    await activities.decide(_decision_request())
 
     assert len(driver.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [("charge", {"amount": "1.00 USD"}), ("charge", {"amount": 1, "note": "x"}), ("refund", {})],
+    ids=["wrong type", "extra field", "a step that is not offered"],
+)
+async def test_a_step_that_cannot_be_run_is_no_answer_so_the_agent_is_asked_again(
+    tool_name: str, arguments: JsonObject
+) -> None:
+    activities = TemporalActivities(
+        CarelessAgent(tool_name, arguments), _registry(RecordingEffectAdapter(None)), _budget()
+    )
+
+    with pytest.raises(ApplicationError) as refused:
+        await activities.decide(_decision_request())
+
+    assert refused.value.type == "AgentDriverFailure"
+    assert not refused.value.non_retryable
 
 
 async def test_driver_exception_is_sanitized_before_temporal_serialization() -> None:

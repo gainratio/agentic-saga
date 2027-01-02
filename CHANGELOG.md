@@ -6,6 +6,45 @@ All notable changes to Agentic Saga are documented here. The format follows
 
 ## [Unreleased]
 
+Runs that were started on 0.2.0 carry on with this version. You do not have to let them finish
+first. One exception: a question that the agent is being asked at the moment the old worker stops
+still gets only its one try.
+
+### Fixed
+
+- **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each
+  step. One "too many requests", a dropped connection, a wrong argument, a crash or a deploy at that
+  moment, and the finished steps were undone. Now the agent is asked again, with growing waits, for
+  about ten minutes. A step that only reads something is asked again in the same way.
+- **Work that is finished and checked stays finished.** When every step is done and its proof is
+  fresh, the run ends as `succeeded_verified`, even if the agent then goes silent, uses up its turns
+  or picks a step that is not allowed. The run's `guard_rejected` event says which of these it was.
+  In 0.2.0 a paid order was refunded here.
+- **Two people can answer at the same moment.** The first answer counts, the second person is told
+  that the run has moved on, and the run carries on. In 0.2.0 both waited in vain and the run was
+  stuck. A run that is stuck this way carries on as soon as a worker with this version runs it.
+- **A run can no longer pass the limits in `saga.yaml`.** If it asks for more turns or tool calls
+  than its worker allows, it fails at once, before any step, and the message names both numbers. In
+  0.2.0 the limits in `saga.yaml` had no effect on it.
+
+### Added
+
+- `SagaWorkflowInput.call_timeout_seconds` (default 60): how long one call to the agent or to a tool
+  may take. Until now this was always 30 seconds.
+- `SagaWorkflowInput.patience_seconds` (default 600): how long to keep asking when there is no
+  answer. `0` means ask once, as 0.2.0 did.
+- `NoEffectConfirmed(reason=..., try_again=True)`: how an adapter says "nothing happened, the
+  provider is only busy". The same request is sent again after a wait, and nothing is undone.
+
+### Changed
+
+- **A model that does not answer can cost more:** up to 16 calls for one step, over about ten
+  minutes. Your model provider may charge for each.
+- **A run that is refused because of its limits has used up its `saga_id`.** Start it again under a
+  new one.
+- **A late or outdated answer from a person** is refused with the error type `HumanResolutionStale`
+  and a text that says why. It was a `ValueError`.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

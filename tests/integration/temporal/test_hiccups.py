@@ -86,7 +86,7 @@ async def test_a_deploy_while_the_agent_thinks_does_not_undo_a_paid_order(ledger
     assert ledger.lines() == ["charge", THINKING, "ship"]
 
 
-async def test_limits_that_differ_from_the_workers_are_refused_before_anything_is_done(
+async def test_a_run_that_asks_for_more_than_its_worker_allows_does_nothing_and_says_so(
     ledger: Ledger,
 ) -> None:
     async with _temporal() as environment:
@@ -98,9 +98,10 @@ async def test_limits_that_differ_from_the_workers_are_refused_before_anything_i
                 await handle.result()
 
     cause = cast(ApplicationError, refused.value.cause)
-    assert cause.type == "LimitsDoNotMatch"
+    assert cause.type == "LimitsTooHigh"
     assert cause.message == (
-        "This run was started with 5 turns and 3 tool calls, but its worker allows 5 and 2. "
-        "Nothing was done. Give both the same numbers, for example from the same saga.yaml."
+        "This run asks for 5 turns and 3 tool calls, but its worker allows only 5 and 2. "
+        "Nothing was done. Lower the run's numbers, or raise the worker's, for example in "
+        "saga.yaml."
     )
     assert ledger.lines() == []

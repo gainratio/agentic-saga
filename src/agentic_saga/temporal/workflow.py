@@ -41,7 +41,7 @@ AGENT_DECISION_ACTIVITY = "agentic_saga.decide"
 BUSINESS_TOOL_ACTIVITY = "agentic_saga.execute_tool"
 RECONCILIATION_ACTIVITY = "agentic_saga.reconcile"
 HUMAN_RESOLUTION_ACTIVITY = "agentic_saga.verify_human_resolution"
-LIMITS_DO_NOT_MATCH = "LimitsDoNotMatch"
+LIMITS_TOO_HIGH = "LimitsTooHigh"
 PROVIDER_BUSY = "provider_busy"
 # A minute between two tries is soon enough for a person waiting for an order, and no burden on a
 # service that is just getting back up.
@@ -100,7 +100,7 @@ class AgenticSagaWorkflow:
             return await self._decide()
         except ActivityError as error:
             cause = error.cause
-            if isinstance(cause, ApplicationError) and cause.type == LIMITS_DO_NOT_MATCH:
+            if isinstance(cause, ApplicationError) and cause.type == LIMITS_TOO_HIGH:
                 raise cause from None
             return None
 

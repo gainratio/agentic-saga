@@ -33,8 +33,8 @@ class EffectConfirmed(BaseModel):
 class NoEffectConfirmed(BaseModel):
     """Say that nothing happened, for certain.
 
-    As it stands, the provider refused: the step failed and the finished steps are undone. With
-    ``try_again=True`` the provider was only busy, for example a rate limit: the same request is
+    Normally the provider refused: the step failed, and the finished steps are undone. With
+    ``try_again=True`` it was only busy, for example because of a rate limit: the same request is
     sent again after a wait, and nothing is undone.
     """
 
