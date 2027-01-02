@@ -73,8 +73,7 @@ class ScenarioActivities:
         )
     )
     verification_calls: list[HumanResolutionVerificationRequest] = field(default_factory=list)
-    verifications_at_once: asyncio.Barrier | None = None
-    second_verification_takes: float = 0.0
+    second_check_may_end: asyncio.Event | None = None
     time_limits: set[timedelta | None] = field(default_factory=set)
 
     @activity.defn(name=AGENT_DECISION_ACTIVITY)
@@ -125,6 +124,7 @@ class ScenarioActivities:
     ) -> ReconciliationActivityResult:
         self.reconciliation_calls.append(request)
         self.timeline.append(f"reconcile:{request.tool_name}")
+        self.time_limits.add(activity.info().start_to_close_timeout)
         if self.reconciliation_fail:
             raise ApplicationError("reconciliation failed", type="ReconciliationFailure")
         return self.reconciliation_outcomes[request.tool_name]
@@ -134,11 +134,9 @@ class ScenarioActivities:
         self, request: HumanResolutionVerificationRequest
     ) -> HumanResolutionVerificationResult:
         self.verification_calls.append(request)
-        second = len(self.verification_calls) == 2
-        if self.verifications_at_once is not None:
-            await self.verifications_at_once.wait()
-        if second:
-            await asyncio.sleep(self.second_verification_takes)
+        self.time_limits.add(activity.info().start_to_close_timeout)
+        if self.second_check_may_end is not None and len(self.verification_calls) == 2:
+            await self.second_check_may_end.wait()
         return self.verification_result
 
 
@@ -154,12 +152,21 @@ def _goal() -> SagaGoal:
     return SagaGoal(goal_id="checkout", text="Complete checkout safely.", context={})
 
 
-def _effect(name: str, compensation: str, *, prerequisites: tuple[str, ...] = ()) -> WorkflowTool:
+def _effect(
+    name: str,
+    compensation: str,
+    *,
+    prerequisites: tuple[str, ...] = (),
+    max_calls: int = 1,
+    required: bool = True,
+) -> WorkflowTool:
     return WorkflowTool(
         name=name,
         kind="effect",
         compensation_tool=compensation,
         prerequisites=prerequisites,
+        max_calls=max_calls,
+        required_for_success=required,
     )
 
 
@@ -452,70 +459,114 @@ async def test_premature_finish_is_rejected_without_terminal_proof(
     assert result.human_required_reason == "terminal_proof_missing"
 
 
-@pytest.mark.parametrize(
-    ("decisions", "max_agent_turns", "reason"),
+_RESERVE = _effect("reserve", "release")
+_BOOK_THREE = _effect("book", "cancel", max_calls=3)
+_WRAP = _effect("wrap", "unwrap", required=False)
+_CHECK = _read("check", proof=True)
+
+
+@dataclass(frozen=True)
+class _Stop:
+    """One way a run can stop without its agent saying that it is done."""
+
+    reason: str
+    last_choice: tuple[str, ...] = ()
+    turns_left: int = 1
+
+
+_ways_to_stop = pytest.mark.parametrize(
+    "stop",
     [
-        (("reserve", "reserve"), 10, "ineligible_agent_tool"),
-        (("reserve",), 10, "agent_decision_failed"),
-        (("reserve",), 1, "agent_turn_limit_exhausted"),
+        _Stop("ineligible_agent_tool", last_choice=("not_on_offer",)),
+        _Stop("agent_decision_failed"),
+        _Stop("agent_turn_limit_exhausted", turns_left=0),
     ],
     ids=["wrong pick", "silent agent", "turns used up"],
+)
+
+
+async def _run_without_a_finish(
+    environment: WorkflowEnvironment,
+    tools: tuple[WorkflowTool, ...],
+    steps: tuple[str, ...],
+    stop: _Stop,
+) -> tuple[WorkflowState, list[str]]:
+    names = {name for tool in tools for name in (tool.name, tool.compensation_tool or tool.name)}
+    activities = ScenarioActivities(
+        decisions=deque(steps + stop.last_choice),
+        outcomes={name: ToolActivityResult.succeeded({"verified": True}) for name in names},
+    )
+    asked_once = _input(*tools, max_agent_turns=len(steps) + stop.turns_left).model_copy(
+        update={"patience_seconds": 0}
+    )
+
+    async with _running(environment, activities, asked_once) as handle:
+        result = await handle.result()
+    return result, [call.tool_name() for call in activities.calls]
+
+
+@_ways_to_stop
+@pytest.mark.parametrize(
+    ("tools", "steps"),
+    [
+        ((_RESERVE,), ("reserve",)),
+        ((_RESERVE, _CHECK), ("reserve", "check")),
+        ((_BOOK_THREE,), ("book", "book", "book")),
+        ((_BOOK_THREE, _CHECK), ("book", "check")),
+        ((_RESERVE, _WRAP), ("reserve",)),
+        ((_RESERVE, _read("look", max_calls=3)), ("look", "reserve")),
+    ],
+    ids=[
+        "every step is done",
+        "done and proven",
+        "done as often as allowed",
+        "could be done again, but it is proven",
+        "only an optional step is missing",
+        "only a look could be taken again",
+    ],
 )
 async def test_finished_work_stands_when_the_agent_does_not_finish(
     temporal_environment: WorkflowEnvironment,
-    decisions: tuple[str, ...],
-    max_agent_turns: int,
-    reason: str,
+    tools: tuple[WorkflowTool, ...],
+    steps: tuple[str, ...],
+    stop: _Stop,
 ) -> None:
-    activities = ScenarioActivities(
-        decisions=deque(decisions),
-        outcomes={
-            "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
-            "release": ToolActivityResult.succeeded({"release": "x1"}),
-        },
-    )
-    workflow_input = _input(_effect("reserve", "release"), max_agent_turns=max_agent_turns)
-
-    async with _running(temporal_environment, activities, workflow_input) as handle:
-        result = await handle.result()
+    result, calls = await _run_without_a_finish(temporal_environment, tools, steps, stop)
 
     assert result.status is SagaStatus.SUCCEEDED_VERIFIED
-    assert [call.tool_name() for call in activities.calls] == ["reserve"]
-    assert result.events[-2].details["reason_code"] == reason
+    assert calls == list(steps)
+    assert result.events[-2].details["reason_code"] == stop.reason
 
 
+@_ways_to_stop
 @pytest.mark.parametrize(
-    ("decisions", "max_agent_turns", "reason"),
+    ("tools", "steps", "undos"),
     [
-        (("reserve", "reserve"), 10, "ineligible_agent_tool"),
-        (("reserve",), 10, "agent_decision_failed"),
-        (("reserve",), 1, "agent_turn_limit_exhausted"),
+        ((_RESERVE, _effect("charge", "refund")), ("reserve",), ("release",)),
+        ((_RESERVE, _CHECK), ("reserve",), ("release",)),
+        ((_RESERVE, _CHECK, _WRAP), ("reserve", "check", "wrap"), ("unwrap", "release")),
+        ((_BOOK_THREE,), ("book",), ("cancel",)),
     ],
-    ids=["wrong pick", "silent agent", "turns used up"],
+    ids=[
+        "a step is missing",
+        "nobody has read the proof",
+        "the proof is older than the last step",
+        "a step could be done again, and there is no proof",
+    ],
 )
 async def test_unfinished_work_is_undone_when_the_agent_does_not_finish(
     temporal_environment: WorkflowEnvironment,
-    decisions: tuple[str, ...],
-    max_agent_turns: int,
-    reason: str,
+    tools: tuple[WorkflowTool, ...],
+    steps: tuple[str, ...],
+    undos: tuple[str, ...],
+    stop: _Stop,
 ) -> None:
-    activities = ScenarioActivities(
-        decisions=deque(decisions),
-        outcomes={
-            "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
-            "release": ToolActivityResult.succeeded({"release": "x1"}),
-        },
-    )
-    tools = (_effect("reserve", "release"), _effect("charge", "refund"))
-    workflow_input = _input(*tools, max_agent_turns=max_agent_turns)
-
-    async with _running(temporal_environment, activities, workflow_input) as handle:
-        result = await handle.result()
+    result, calls = await _run_without_a_finish(temporal_environment, tools, steps, stop)
 
     assert result.status is SagaStatus.COMPENSATED_VERIFIED
-    assert [call.tool_name() for call in activities.calls] == ["reserve", "release"]
-    stop = next(event for event in result.events if event.kind == "guard_rejected")
-    assert stop.details["reason_code"] == reason
+    assert calls == [*steps, *undos]
+    rejected = next(event for event in result.events if event.kind == "guard_rejected")
+    assert rejected.details["reason_code"] == stop.reason
 
 
 async def test_a_busy_agent_is_asked_again_and_nothing_is_undone(
@@ -567,13 +618,24 @@ async def test_patience_is_how_long_a_silent_agent_is_asked_again(
 async def test_every_call_gets_the_same_time_limit(
     temporal_environment: WorkflowEnvironment, settings: dict[str, int], limit: timedelta
 ) -> None:
+    """The agent, a look, a step, an undo, the look-up after it, and the check of a person."""
     activities = ScenarioActivities(
-        decisions=deque(("reserve", "finish")),
-        outcomes={"reserve": ToolActivityResult.succeeded({"reservation": "r1"})},
+        decisions=deque(("look", "reserve", "ship")),
+        outcomes={
+            "look": ToolActivityResult.succeeded({"seen": True}),
+            "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
+            "ship": ToolActivityResult.failed("carrier_rejected"),
+            "release": ToolActivityResult.unresolved("release_outcome_unknown"),
+        },
+        reconciliation_outcomes={
+            "release": ReconciliationActivityResult.unresolved("pending", "release_outcome_unknown")
+        },
     )
-    workflow_input = _input(_effect("reserve", "release")).model_copy(update=settings)
+    tools = (_read("look"), _effect("reserve", "release"), _effect("ship", "recall"))
+    workflow_input = _input(*tools).model_copy(update=settings)
 
     async with _running(temporal_environment, activities, workflow_input) as handle:
+        await _answer(handle, await _wait_for_human(handle))
         await handle.result()
 
     assert activities.time_limits == {limit}
@@ -638,6 +700,27 @@ async def test_a_busy_provider_is_tried_again(
 
     assert activities.attempts[busy] == 4
     assert result.status is ending
+
+
+async def test_a_provider_that_stays_busy_is_tried_for_ten_minutes_with_growing_waits(
+    temporal_environment: WorkflowEnvironment,
+) -> None:
+    activities = ScenarioActivities(
+        decisions=deque(("reserve",)), outcomes={}, busy_first={"reserve": 100}
+    )
+    workflow_input = _input(_effect("reserve", "release"))
+
+    async with _running(temporal_environment, activities, workflow_input) as handle:
+        result = await handle.result()
+        waits = [
+            event.timer_started_event_attributes.start_to_fire_timeout.seconds
+            async for event in handle.fetch_history_events()
+            if event.HasField("timer_started_event_attributes")
+        ]
+
+    assert waits == [1, 2, 4, 8, 16, 32, *[60] * 9]
+    assert activities.attempts["reserve"] == len(waits) + 1
+    assert result.status is SagaStatus.ABORTED_CLEAN
 
 
 async def test_a_cancel_while_the_provider_is_busy_undoes_the_finished_steps(
@@ -735,13 +818,15 @@ async def test_next_agent_turn_receives_prior_public_result_evidence(
 
 async def _wait_for_human(
     handle: WorkflowHandle[AgenticSagaWorkflow, WorkflowState],
+    after: WorkflowState | None = None,
 ) -> WorkflowState:
-    for _ in range(100):
-        state = await handle.query(AgenticSagaWorkflow.state)
-        if state.status is SagaStatus.HUMAN_REQUIRED:
-            return state
-        await asyncio.sleep(0.01)
-    raise AssertionError("workflow did not enter human-required state")
+    seen = 0 if after is None else len(after.events)
+    async with asyncio.timeout(10):
+        while True:
+            state = await handle.query(AgenticSagaWorkflow.state)
+            if state.status is SagaStatus.HUMAN_REQUIRED and len(state.events) > seen:
+                return state
+            await asyncio.sleep(0.01)
 
 
 async def test_activity_retry_reuses_the_same_idempotency_identity(
@@ -1204,50 +1289,70 @@ async def test_unverified_human_resolution_is_rejected_and_remains_waiting(
     assert waiting.events[-1].after_status is SagaStatus.HUMAN_REQUIRED
 
 
-@pytest.mark.parametrize(
-    "second_verification_takes", [0.0, 0.5], ids=["same time", "after the run is done"]
-)
-async def test_the_second_of_two_approvals_is_refused_and_the_run_carries_on(
-    temporal_environment: WorkflowEnvironment, second_verification_takes: float
+@pytest.mark.parametrize("meanwhile", ["nothing", "the next pause", "the run is done"])
+async def test_the_second_of_two_answers_is_refused_and_the_run_carries_on(
+    temporal_environment: WorkflowEnvironment, meanwhile: str
 ) -> None:
+    """The check of the second answer ends at once, in the next pause, or after the last undo."""
+    unclear = ToolActivityResult.unresolved("outcome_unknown")
     activities = ScenarioActivities(
-        decisions=deque(("reserve", "ship")),
+        decisions=deque(("reserve", "charge", "ship")),
         outcomes={
             "reserve": ToolActivityResult.succeeded({"reservation": "r1"}),
+            "charge": ToolActivityResult.succeeded({"charge": "c1"}),
             "ship": ToolActivityResult.failed("carrier_rejected"),
-            "release": ToolActivityResult.unresolved("release_outcome_unknown"),
+            "refund": unclear,
+            "release": unclear,
         },
         reconciliation_outcomes={
-            "release": ReconciliationActivityResult.unresolved("pending", "release_outcome_unknown")
+            name: ReconciliationActivityResult.unresolved("pending", "outcome_unknown")
+            for name in ("refund", "release")
         },
-        verifications_at_once=asyncio.Barrier(2),
-        second_verification_takes=second_verification_takes,
+        second_check_may_end=asyncio.Event(),
     )
-    tools = (_effect("reserve", "release"), _effect("ship", "cancel_ship"))
+    tools = (_RESERVE, _effect("charge", "refund"), _effect("ship", "recall"))
+    second_check_ends = cast(asyncio.Event, activities.second_check_may_end).set
 
     async with _running(temporal_environment, activities, _input(*tools)) as handle:
-        state = await _wait_for_human(handle)
-        approvals = (
-            handle.execute_update(AgenticSagaWorkflow.resolve_compensation, _approval(state, by))
-            for by in ("first", "second")
-        )
-        async with asyncio.timeout(10):
-            answers = await asyncio.gather(*approvals, return_exceptions=True)
+        async with asyncio.timeout(20):
+            first_pause = await _wait_for_human(handle)
+            answers = [asyncio.create_task(_answer(handle, first_pause)) for _ in range(2)]
+            if meanwhile == "nothing":
+                second_check_ends()
+            second_pause = await _wait_for_human(handle, after=first_pause)
+            if meanwhile == "the next pause":
+                second_check_ends()
+                await asyncio.wait(answers)
+            await _answer(handle, second_pause)
+            await _until_done(handle)
+            second_check_ends()
+            told = await asyncio.gather(*answers, return_exceptions=True)
             result = await handle.result()
 
-    refusals = [answer for answer in answers if isinstance(answer, WorkflowUpdateFailedError)]
+    refusals = [answer for answer in told if isinstance(answer, WorkflowUpdateFailedError)]
     assert [cast(ApplicationError, refusal.cause).type for refusal in refusals] == [
         "HumanResolutionStale"
     ]
-    assert len([event for event in result.events if event.kind == "human_resolved"]) == 1
+    assert len([event for event in result.events if event.kind == "human_resolved"]) == 2
     assert result.status is SagaStatus.COMPENSATED_VERIFIED
 
 
-def _approval(state: WorkflowState, by: str) -> HumanCompensationResolution:
-    unresolved = next(item for item in state.compensations if item.state == "unresolved")
-    return HumanCompensationResolution(
+async def _until_done(handle: WorkflowHandle[AgenticSagaWorkflow, WorkflowState]) -> None:
+    while True:
+        state = await handle.query(AgenticSagaWorkflow.state)
+        if state.status is SagaStatus.COMPENSATED_VERIFIED:
+            return
+        await asyncio.sleep(0.01)
+
+
+async def _answer(
+    handle: WorkflowHandle[AgenticSagaWorkflow, WorkflowState], pause: WorkflowState
+) -> WorkflowState:
+    unresolved = next(item for item in pause.compensations if item.state == "unresolved")
+    resolution = HumanCompensationResolution(
         operation_id=unresolved.compensation_identity.operation_id,
-        based_on_event_seq=len(state.events),
+        based_on_event_seq=len(pause.events),
         authorization_reference="authz_1234567890abcdef",
-        receipt={"operator_confirmation": by},
+        receipt={"operator_confirmation": "released"},
     )
+    return await handle.execute_update(AgenticSagaWorkflow.resolve_compensation, resolution)

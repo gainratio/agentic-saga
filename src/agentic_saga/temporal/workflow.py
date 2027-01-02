@@ -319,8 +319,8 @@ class AgenticSagaWorkflow:
         return await self._compensate()
 
     async def _stop(self, reason: str) -> WorkflowState:
-        """End a run that its agent did not finish. Work that is done and proven stands."""
-        stands = self._terminal_ready() and workflow.patched(_FINISHED_WORK_STANDS)
+        """End a run that its agent did not finish. Work that is surely done stands."""
+        stands = self._is_surely_done() and workflow.patched(_FINISHED_WORK_STANDS)
         if not stands and not self._journal.entries:
             return self._require_human(reason)
         self._record_event("guard_rejected", cast(JsonObject, {"reason_code": reason}))
@@ -585,6 +585,18 @@ class AgenticSagaWorkflow:
         tools_ready = self._success_requirements().issubset(self._successful_tools)
         proofs_fresh = proofs.issubset(self._fresh_proofs)
         return tools_ready and proofs_fresh
+
+    def _is_surely_done(self) -> bool:
+        """Whether nothing is missing, although the agent never said so."""
+        proven = bool(self._proof_requirements())
+        return self._terminal_ready() and (proven or not self._may_repeat_a_step())
+
+    def _may_repeat_a_step(self) -> bool:
+        """Whether a step could be taken once more: one parcel booked where three are allowed."""
+        return any(
+            tool.kind == "effect" and 0 < self._tool_calls.get(tool.name, 0) < tool.max_calls
+            for tool in self._saga().tools
+        )
 
     def _required_tool(self, name: str) -> WorkflowTool:
         tool = self._tool(name)
