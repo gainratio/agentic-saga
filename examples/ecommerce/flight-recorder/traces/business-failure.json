@@ -109,17 +109,16 @@
           "quantity": 1,
           "sku": "sku_travel_pack"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_ce1c448a3748e0cc551dc329985c85a9fcbce50502ac3837e67670ff54fc3611",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/b3f2fcb4ca4374e14f408a81b12eb82d8cf97eb2e6623bad6283e201c943f888/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000001",
-        "tool_name": "reserve_inventory",
-        "verified": false
+        "tool_name": "reserve_inventory"
       },
       "policy_decision": null,
       "receipt": {
@@ -200,17 +199,16 @@
           "customer_id": "customer_demo_001",
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_069ca590bf7ed884637af115f1a5e59a45d97d415d10115ecad8dfaf66e7ef7a",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/75fb31cf26ba9f6bf6e761362bce9a62f37ee9490e6c5a80cff49eeeefd3bcd1/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000003",
-        "tool_name": "charge_payment",
-        "verified": false
+        "tool_name": "charge_payment"
       },
       "policy_decision": null,
       "receipt": {
@@ -285,17 +283,16 @@
         "arguments": {
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_091135cb331e5754206429c33b84a0c107c0f493f1bd59a9fcf038329822fc19",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/0529b316c555e71b03df02ff3c31124ac9578708b525cccdfe1dda9eec6f572e/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000005",
-        "tool_name": "schedule_fulfillment",
-        "verified": false
+        "tool_name": "schedule_fulfillment"
       },
       "policy_decision": null,
       "receipt": {

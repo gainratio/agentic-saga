@@ -64,10 +64,10 @@ WORKFLOW_TOOLS = (
 The last step checks that the trip is really booked. If it isn't, the hotel is cancelled, then the
 flight.
 
-If a step's reply gets lost, the same request is sent once more, with the same ID. If that fails
-too, the library asks the service what happened. So your payment service must recognize a repeated
-ID, or a customer can be charged twice. [This guide](docs/integration.md) shows how to connect your
-own services.
+If a step's reply gets lost, the library asks the service what happened before it sends the step
+again. If nobody can tell, the job waits for a person. Version 0.2.0 sends the step again first, with
+the same ID. A payment service that ignores the ID can charge twice.
+[This guide](docs/integration.md) shows how to connect your services.
 
 ## When to use it
 
@@ -92,8 +92,8 @@ You don't need it if:
 - It needs Python 3.12 or 3.13 on Linux or macOS. Version 0.2.0 is on GitHub, not PyPI.
 - If the AI doesn't answer, it is asked again for ten minutes (not in 0.2.0). That can be 16 paid
   calls. Then the finished steps are undone.
-- If it can't find out whether a step worked, it undoes the others and closes the job. Check that
-  step yourself. It waits for a person only when an undo can't be confirmed.
+- A computer that freezes during a step and wakes up minutes later may send it a second time. Only a
+  service that recognizes repeated IDs is safe from that.
 
 ## Learn more
 

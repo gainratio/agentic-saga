@@ -41,12 +41,13 @@ flowchart LR
 Your application registers its steps as typed tools, and pairs each step that changes something
 with the step that undoes it. On every turn the agent sees the goal, what earlier steps sent and got
 back, and only the tools that are allowed right now, and proposes one. The Workflow checks that
-proposal, runs it, and records the result. If a step fails or its reply is lost, the Workflow sends
-the same request once more, with the same ID. If that fails too, it asks the provider what happened.
-An agent that doesn't answer, or picks a step that isn't allowed, is asked again.
+proposal, runs it, and records the result. If a step fails or its reply is lost, the Workflow asks the
+provider what happened, and sends the request again only if it did not happen. An agent that doesn't
+answer, or picks a step that isn't allowed, is asked again.
 
 When the job can't be proven complete, the Workflow undoes every confirmed step in reverse order. If
-an undo can't be confirmed, it waits for an authorized person.
+nobody can tell whether a step happened, or an undo doesn't get done, it waits for an authorized
+person.
 [When something goes wrong](integration.md#when-something-goes-wrong) says what happens when a step,
 an undo, a worker, or the AI fails, and what the library can't do yet.
 
@@ -309,7 +310,7 @@ the model you chose is sent that message too.
   decision is accepted only after your application's verification Activity authenticates its opaque
   authorization reference and it matches the current event and operation.
 - **Refuses rather than warns:** a proposal outside the allowed set never runs, and the agent is asked
-  again; failed proof undoes the finished steps; an undo that can't be confirmed waits at
+  again; failed proof undoes the finished steps; a step or an undo whose result stays unknown waits at
   `HUMAN_REQUIRED` instead of guessing; stale and unauthorized human Updates are rejected.
 - **Not protected:** hostile Python installed in the Worker, outside services that cannot recognize
   a repeated request, private data placed in Temporal history without an encryption codec, and
@@ -325,11 +326,12 @@ the model you chose is sent that message too.
 
 - Workflow decisions, prerequisites, limits, compensation order, and terminal proof are
   deterministic and replayable.
-- Activities are **at least once**. Every effect integration must use the stable operation identity
-  for provider idempotency or fencing and implement authoritative reconciliation.
+- A request that changes something is sent again only after the provider was asked. Every effect
+  integration must use the stable operation identity for provider idempotency or fencing and implement
+  authoritative reconciliation.
 - A lost reply does not count as success or failure. [The flow](#the-flow) says what happens then.
 - `SUCCEEDED_VERIFIED` requires fresh proof. Failed proof starts compensation.
-- An undo that can't be confirmed waits at `HUMAN_REQUIRED`; it never guesses.
+- A step or an undo whose result stays unknown waits at `HUMAN_REQUIRED`; it never guesses.
 - A human Update is accepted only after an application-owned verification Activity authenticates
   its opaque authorization reference.
 

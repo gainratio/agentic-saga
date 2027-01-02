@@ -109,17 +109,16 @@
           "quantity": 1,
           "sku": "sku_travel_pack"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_2f568f0beaad9078b31aed9717bc66c074a9451c077d921ef16e4f18730470b2",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/1c26b2de9e55c042be0693d23a98a7f7f1a9bea3a18c62f67b00b6a446a6857d/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000001",
-        "tool_name": "reserve_inventory",
-        "verified": false
+        "tool_name": "reserve_inventory"
       },
       "policy_decision": null,
       "receipt": {
@@ -189,7 +188,7 @@
       },
       "redacted_output": {
         "kind": "outcome_unknown",
-        "reason_code": "forward_activity_failed"
+        "reason_code": "no_answer"
       },
       "rationale": {
         "arguments": {
@@ -198,21 +197,20 @@
           "customer_id": "customer_demo_001",
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_393ef0f654db6d64c6711a45be2e0d06d111570eb7de97a3f2399a6c4ba6b10a",
         "outcome": "unresolved",
-        "proof_for_success": false,
         "public_receipt": null,
-        "reason_code": "forward_activity_failed",
+        "reason_code": "no_answer",
         "semantic_generation": 0,
         "step_instance_id": "step_00000003",
-        "tool_name": "charge_payment",
-        "verified": false
+        "tool_name": "charge_payment"
       },
       "policy_decision": null,
       "receipt": null,
       "correlation": null,
       "input_hash": "e45a58329f7e75a797e75dbdb5b2f4799c8a4224f4f62728e7a505750d1a7fce",
-      "output_hash": "10597daf5a4ceec65c64a31b8686eab96fc1d62d880f7839255221755e96d058"
+      "output_hash": "18e2df714cefa7d2b8d9adf4b8aaeddb8b6c84ad0afceb9136617788b526e6f9"
     },
     {
       "event_id": "evt_502fb068567167654a0ca9f27d30c416",
@@ -338,17 +336,16 @@
         "arguments": {
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_6fa1545f1185ee035e30af7c94e0427de7bc9507ffe0472ec253f773b295d6ca",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/42a4e8ad2df9b836efb2ba71a5d0925359599cdbf52bb55affa9cb5bf495a4a9/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000006",
-        "tool_name": "schedule_fulfillment",
-        "verified": false
+        "tool_name": "schedule_fulfillment"
       },
       "policy_decision": null,
       "receipt": {

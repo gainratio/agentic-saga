@@ -474,6 +474,7 @@ class _Stop:
     reason: str
     last_choice: tuple[str, ...] = ()
     turns_left: int = 1
+    calls_left: int = 1
 
 
 _ways_to_stop = pytest.mark.parametrize(
@@ -482,8 +483,9 @@ _ways_to_stop = pytest.mark.parametrize(
         _Stop("ineligible_agent_tool", last_choice=("not_on_offer",)),
         _Stop("agent_decision_failed"),
         _Stop("agent_turn_limit_exhausted", turns_left=0),
+        _Stop("ineligible_agent_tool", last_choice=("one_more",), calls_left=0),
     ],
-    ids=["wrong pick", "silent agent", "turns used up"],
+    ids=["wrong pick", "silent agent", "turns used up", "calls used up"],
 )
 
 
@@ -498,9 +500,12 @@ async def _run_without_a_finish(
         decisions=deque(steps + stop.last_choice),
         outcomes={name: ToolActivityResult.succeeded({"verified": True}) for name in names},
     )
-    asked_once = _impatient(_input(*tools, max_agent_turns=len(steps) + stop.turns_left))
+    limits = {
+        "max_agent_turns": len(steps) + stop.turns_left,
+        "max_tool_calls": len(steps) + stop.calls_left,
+    }
 
-    async with _running(environment, activities, asked_once) as handle:
+    async with _running(environment, activities, _impatient(_input(*tools, **limits))) as handle:
         result = await handle.result()
     return result, [call.tool_name() for call in activities.calls]
 

@@ -133,7 +133,7 @@ async def verify_support_lead_resolution(
     request: HumanResolutionVerificationRequest,
 ) -> HumanResolutionVerificationResult:
     expected = _support_authorization(
-        request.saga_id, request.operation_id, request.based_on_event_seq
+        request.saga_id, request.operation_id, request.based_on_event_seq, request.decision
     )
     if not hmac.compare_digest(request.authorization_reference, expected):
         return HumanResolutionVerificationResult.rejected("authorization_denied")
@@ -326,11 +326,12 @@ def _resolution(
     authorization: str | None = None,
 ) -> HumanCompensationResolution:
     seq = len(state.events) + delta
-    ref = authorization or _support_authorization(state.saga_id, operation_id, seq)
+    ref = authorization or _support_authorization(state.saga_id, operation_id, seq, "happened")
     return HumanCompensationResolution(
         operation_id=operation_id,
         based_on_event_seq=seq,
         authorization_reference=ref,
+        decision="happened",
         receipt={"support_lead_confirmation": "credit_reversal_verified"},
     )
 
@@ -433,8 +434,9 @@ def _arguments(tool: str, goal: SagaGoal) -> JsonObject:
     return _JSON.validate_python(commands[tool].model_dump(mode="json"))
 
 
-def _support_authorization(saga_id: str, operation_id: str, event_seq: int) -> str:
-    material = f"{saga_id}\0{operation_id}\0{event_seq}".encode()
+def _support_authorization(saga_id: str, operation_id: str, event_seq: int, decision: str) -> str:
+    """Sign one decision about one step at one moment, so that it is good for nothing else."""
+    material = f"{saga_id}\0{operation_id}\0{event_seq}\0{decision}".encode()
     digest = hmac.new(_SUPPORT_AUTH_SECRET, material, sha256).hexdigest()
     return f"authz_{digest}"
 

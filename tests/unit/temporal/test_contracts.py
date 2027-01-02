@@ -17,9 +17,9 @@ from agentic_saga.temporal.contracts import (
     CompensationRecord,
     ForwardActivityRequest,
     HumanCompensationResolution,
-    HumanDecision,
     HumanResolutionVerificationResult,
     ReconciliationActivityResult,
+    ResolutionDecision,
     SagaWorkflowInput,
     ToolActivityRequest,
     ToolActivityResult,
@@ -522,7 +522,7 @@ def test_human_resolution_requires_opaque_authorization_and_keeps_the_receipt() 
     ],
 )
 def test_a_person_sends_a_receipt_for_what_happened_and_only_for_that(
-    decision: HumanDecision, receipt: JsonObject | None
+    decision: ResolutionDecision, receipt: JsonObject | None
 ) -> None:
     with pytest.raises(ValidationError, match="requires a receipt for 'happened', and only then"):
         HumanCompensationResolution(

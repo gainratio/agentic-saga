@@ -79,9 +79,9 @@ describe("plain live story", () => {
     );
   });
 
-  it("explains a lost reply as it is, the second try included", () => {
+  it("explains a lost reply without implying a second charge", () => {
     expect(storyAt("lost-response", 5).caption).toBe(
-      "The card company didn't reply, not even to a second try. Asking whether the card was charged.",
+      "The card company didn't reply. Asking whether the card was charged, instead of charging it again.",
     );
     expect(storyAt("lost-response", 6).caption).toBe(
       "The card company confirmed one charge. Carrying on.",
@@ -91,9 +91,9 @@ describe("plain live story", () => {
   it.each([
     [
       "issue_shipping_credit",
-      "Billing didn't reply, not even to a second try. Asking whether the $15 credit was applied.",
+      "Billing didn't reply. Asking whether the $15 credit was applied, instead of adding it again.",
     ],
-    ["book_express_courier", "No reply, not even to a second try. Asking what happened."],
+    ["book_express_courier", "No reply. Asking what happened, instead of trying again."],
   ])("explains a lost reply to %s in the stuck-order story", (tool, caption) => {
     const recorded = trace("lost-response");
     const events = recorded.events.map((event) =>
@@ -105,6 +105,15 @@ describe("plain live story", () => {
     });
 
     expect(story.caption).toBe(caption);
+  });
+
+  it("asks about a refund that got no reply, and then asks a person", () => {
+    expect(storyAt("compensation-failure", 12).caption).toBe(
+      "The card company didn't reply. Asking whether the refund went through…",
+    );
+    expect(storyAt("compensation-failure", 13).caption).toBe(
+      "The refund can't be confirmed. Stopping to ask a person instead of guessing.",
+    );
   });
 
   it("says who stands in for the person when the demo signs off", () => {

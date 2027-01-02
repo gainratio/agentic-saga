@@ -175,7 +175,7 @@ function assessSafeStop(trace: RunTrace, entry?: ScenarioIndexEntry): ScenarioAs
     pause &&
     trace.finished_at === null &&
     trace.events.at(-1)?.event_id === pause.event_id &&
-    !trace.events.some((event) => event.saga_seq > refund.saga_seq && event.direction !== null);
+    onlyAskedAbout(refund, pause, trace.events);
   if (!stopped) return failed("No safe pause is recorded immediately after the uncertain refund.");
   return {
     state: "passed",
@@ -203,10 +203,21 @@ function hasResolvedRefund(
   );
   const terminal = events.findLast((event) => event.event_type === "terminal_assigned");
   if (!resolution || !terminal || resolution.saga_seq >= terminal.saga_seq) return false;
-  return !events.some(
-    (event) =>
-      event.saga_seq > refund.saga_seq &&
-      event.saga_seq < resolution.saga_seq &&
-      event.direction !== null,
-  );
+  return onlyAskedAbout(refund, resolution, events);
+}
+
+/** While a refund is unclear, asking about it is fine. Sending anything is not. */
+function onlyAskedAbout(
+  refund: TraceEvent,
+  until: TraceEvent,
+  events: readonly TraceEvent[],
+): boolean {
+  return events
+    .filter(({ saga_seq }) => saga_seq > refund.saga_seq && saga_seq < until.saga_seq)
+    .every(
+      (event) =>
+        event.direction === null ||
+        (event.event_type === "reconciliation_recorded" &&
+          event.operation_id === refund.operation_id),
+    );
 }

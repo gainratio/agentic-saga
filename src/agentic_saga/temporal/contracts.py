@@ -34,7 +34,7 @@ type _ReconciliationOutcome = Literal[
 ]
 type _UnresolvedReconciliationOutcome = Literal["pending", "conflict", "unsupported"]
 type _CompensationState = Literal["pending", "succeeded", "unresolved"]
-type HumanDecision = Literal["happened", "did_not_happen", "try_again", "give_up"]
+type ResolutionDecision = Literal["happened", "did_not_happen", "try_again", "give_up"]
 type _AuthorizationReference = Annotated[
     str, StringConstraints(strict=True, pattern=r"^authz_[A-Za-z0-9_-]{16,128}$")
 ]
@@ -484,7 +484,7 @@ class HumanCompensationResolution(_Contract):
     operation_id: OperationId
     based_on_event_seq: int = Field(strict=True, ge=1)
     authorization_reference: _AuthorizationReference
-    decision: HumanDecision = "happened"
+    decision: ResolutionDecision = "happened"
     receipt: JsonObject | None = None
 
     @model_validator(mode="after")
@@ -501,7 +501,7 @@ class HumanResolutionVerificationRequest(_Contract):
     operation_id: OperationId
     based_on_event_seq: int = Field(strict=True, ge=1)
     authorization_reference: _AuthorizationReference
-    decision: HumanDecision = "happened"
+    decision: ResolutionDecision = "happened"
     receipt: JsonObject | None = None
 
 

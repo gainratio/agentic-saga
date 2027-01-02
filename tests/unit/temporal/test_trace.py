@@ -231,6 +231,25 @@ def test_projector_distinguishes_failed_from_unknown_effects(
     }
 
 
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        ("confirmed_no_effect", "reconcile_no_effect_confirmed"),
+        ("pending", "reconcile_pending"),
+        ("conflict", "reconcile_conflict"),
+        ("unsupported", "reconcile_unsupported"),
+    ],
+)
+def test_a_recording_says_what_the_provider_answered(outcome: str, expected: str) -> None:
+    details: dict[str, object] = {"outcome": outcome, "reason_code": "provider_result"}
+
+    trace = project_run_trace(
+        _compensated_state("reconciliation_result", details), definition_version="checkout-v1"
+    )
+
+    assert trace.events[1].redacted_output == {"kind": expected, "reason_code": "provider_result"}
+
+
 def test_projector_does_not_claim_read_receipts_are_confirmed_effects() -> None:
     state = WorkflowState(
         saga_id=_SAGA_ID,

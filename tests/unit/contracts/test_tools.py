@@ -1,4 +1,4 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from typing import Literal
 
 import pytest
@@ -412,6 +412,23 @@ def test_should_reject_lax_read_result_schema(schema: type[BaseModel], requireme
     assert str(caught.value) == (
         f"tool 'unsafe_read' read result schema must configure {requirement}"
     )
+
+
+@pytest.mark.parametrize("method", ["execute", "reconcile"])
+def test_effect_definition_refuses_a_plain_function(method: str) -> None:
+    adapter = GenericEffectAdapter()
+    setattr(adapter, method, lambda command, context: EffectConfirmed(receipt={}))
+
+    with pytest.raises(UnsupportedToolDefinitionError, match=f"an 'async def {method}'"):
+        replace(effect_definition_with(ChargeCommand), adapter=adapter)
+
+
+def test_read_definition_refuses_a_plain_function() -> None:
+    adapter = GenericReadAdapter()
+    setattr(adapter, "read", lambda command: command)  # noqa: B010 - mypy knows it is async.
+
+    with pytest.raises(UnsupportedToolDefinitionError, match="an 'async def read'"):
+        replace(read_definition_with(InventoryQuery, InventoryResult), adapter=adapter)
 
 
 def test_should_accept_safe_effect_input_schema() -> None:

@@ -109,17 +109,16 @@
           "quantity": 1,
           "sku": "sku_travel_pack"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_09566155df6d7c672bb5d35a7d760c9a499f142cc68a66adbd64b436853fc9c9",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/e952ec99326cf98bcbf7f46fe68120356ac6772bdf17ca874159ce9d9aac911c/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000001",
-        "tool_name": "reserve_inventory",
-        "verified": false
+        "tool_name": "reserve_inventory"
       },
       "policy_decision": null,
       "receipt": {
@@ -200,17 +199,16 @@
           "customer_id": "customer_demo_001",
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/7bfaacee61f4c2fb64cf8b6dbfa8c57c32d08c1fd621c6543c07c8b705fb6562/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000003",
-        "tool_name": "charge_payment",
-        "verified": false
+        "tool_name": "charge_payment"
       },
       "policy_decision": null,
       "receipt": {
@@ -285,17 +283,16 @@
         "arguments": {
           "order_id": "order_demo_001"
         },
+        "compensates_operation_id": null,
         "operation_id": "op_81e50bba90d244ae2d55e669556d727aede7846620f5a339e930088a6122db89",
         "outcome": "succeeded",
-        "proof_for_success": false,
         "public_receipt": {
           "receipt_ref": "opaque://ecommerce/d7a7fa6690f0411548e94424fcb73a4c6a2665849ad27f85ada3814244d988b2/v1"
         },
         "reason_code": null,
         "semantic_generation": 0,
         "step_instance_id": "step_00000005",
-        "tool_name": "schedule_fulfillment",
-        "verified": false
+        "tool_name": "schedule_fulfillment"
       },
       "policy_decision": null,
       "receipt": {
@@ -462,62 +459,9 @@
       "output_hash": "160b2946e235f2190ae9ce70e6aa7ad6f6991ef9ff8e19b0e0c5c74d12fd5208"
     },
     {
-      "event_id": "evt_072532fe6f27324f71ad6a592400b586",
+      "event_id": "evt_62d48f2f2e40c114369d2873b63efdc8",
       "saga_seq": 12,
       "recorded_at": "2026-01-01T00:00:12Z",
-      "authority": "effect",
-      "event_type": "reconciliation_recorded",
-      "actor": "registered_tool",
-      "trace_id": "trace_c53a2e9c308fe7b64828837332484def",
-      "definition_version": "ecommerce-temporal-v1",
-      "fence_token": null,
-      "before_status": "compensating",
-      "after_status": "compensating",
-      "operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
-      "step_instance_id": "step_00000003",
-      "direction": "compensation",
-      "semantic_generation": 0,
-      "attempt": null,
-      "tool_name": "refund_payment",
-      "compensates_operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
-      "redacted_input": {
-        "amount_minor": 7900,
-        "currency": "USD",
-        "customer_id": "customer_demo_001",
-        "order_id": "order_demo_001"
-      },
-      "redacted_output": {
-        "kind": "unsupported",
-        "reason_code": "provider_reconciliation_unsupported"
-      },
-      "rationale": {
-        "arguments": {
-          "amount_minor": 7900,
-          "currency": "USD",
-          "customer_id": "customer_demo_001",
-          "order_id": "order_demo_001"
-        },
-        "compensates_operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
-        "correlation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
-        "direction": "compensation",
-        "operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
-        "outcome": "unsupported",
-        "public_receipt": null,
-        "reason_code": "provider_reconciliation_unsupported",
-        "semantic_generation": 0,
-        "step_instance_id": "step_00000003",
-        "tool_name": "refund_payment"
-      },
-      "policy_decision": null,
-      "receipt": null,
-      "correlation": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
-      "input_hash": "e45a58329f7e75a797e75dbdb5b2f4799c8a4224f4f62728e7a505750d1a7fce",
-      "output_hash": "a935ef5c3d0ee48aedd6485455e6f6527d7b1bacca757f69f4086fb23d3fcb34"
-    },
-    {
-      "event_id": "evt_9a6dcdff697c2b57d75a2d5537f6f1c0",
-      "saga_seq": 13,
-      "recorded_at": "2026-01-01T00:00:13Z",
       "authority": "compensation",
       "event_type": "compensation_outcome_recorded",
       "actor": "registered_tool",
@@ -541,7 +485,7 @@
       },
       "redacted_output": {
         "kind": "outcome_unknown",
-        "reason_code": "provider_reconciliation_unsupported"
+        "reason_code": "no_answer"
       },
       "rationale": {
         "arguments": {
@@ -554,7 +498,7 @@
         "operation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
         "outcome": "unresolved",
         "public_receipt": null,
-        "reason_code": "provider_reconciliation_unsupported",
+        "reason_code": "no_answer",
         "semantic_generation": 0,
         "step_instance_id": "step_00000003",
         "tool_name": "refund_payment"
@@ -563,7 +507,60 @@
       "receipt": null,
       "correlation": null,
       "input_hash": "e45a58329f7e75a797e75dbdb5b2f4799c8a4224f4f62728e7a505750d1a7fce",
-      "output_hash": "9a33d0f848abc35931e4e9c70c57c8ae2b5084e84e4bc24940bf9845e5f74159"
+      "output_hash": "18e2df714cefa7d2b8d9adf4b8aaeddb8b6c84ad0afceb9136617788b526e6f9"
+    },
+    {
+      "event_id": "evt_1f6cf2965869385e7dc5e6e6bfe502b0",
+      "saga_seq": 13,
+      "recorded_at": "2026-01-01T00:00:13Z",
+      "authority": "effect",
+      "event_type": "reconciliation_recorded",
+      "actor": "registered_tool",
+      "trace_id": "trace_c53a2e9c308fe7b64828837332484def",
+      "definition_version": "ecommerce-temporal-v1",
+      "fence_token": null,
+      "before_status": "compensating",
+      "after_status": "compensating",
+      "operation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
+      "step_instance_id": "step_00000003",
+      "direction": "compensation",
+      "semantic_generation": 0,
+      "attempt": null,
+      "tool_name": "refund_payment",
+      "compensates_operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
+      "redacted_input": {
+        "amount_minor": 7900,
+        "currency": "USD",
+        "customer_id": "customer_demo_001",
+        "order_id": "order_demo_001"
+      },
+      "redacted_output": {
+        "kind": "reconcile_unsupported",
+        "reason_code": "provider_reconciliation_unsupported"
+      },
+      "rationale": {
+        "arguments": {
+          "amount_minor": 7900,
+          "currency": "USD",
+          "customer_id": "customer_demo_001",
+          "order_id": "order_demo_001"
+        },
+        "compensates_operation_id": "op_cc170684440b64c9204c815ce71d31937e1ea17f5dabec1f20adc2fa410a062b",
+        "correlation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
+        "direction": "compensation",
+        "operation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
+        "outcome": "unsupported",
+        "public_receipt": null,
+        "reason_code": "provider_reconciliation_unsupported",
+        "semantic_generation": 0,
+        "step_instance_id": "step_00000003",
+        "tool_name": "refund_payment"
+      },
+      "policy_decision": null,
+      "receipt": null,
+      "correlation": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
+      "input_hash": "e45a58329f7e75a797e75dbdb5b2f4799c8a4224f4f62728e7a505750d1a7fce",
+      "output_hash": "27956b969071162f7cda9ce92a1e483a354375cbe7649fd1ade95991076536c0"
     },
     {
       "event_id": "evt_577ca1d3b130f35a607fbb38889d52c6",
@@ -577,18 +574,20 @@
       "fence_token": null,
       "before_status": "compensating",
       "after_status": "human_required",
-      "operation_id": null,
+      "operation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
       "step_instance_id": null,
       "direction": null,
       "semantic_generation": null,
       "attempt": null,
-      "tool_name": null,
+      "tool_name": "refund_payment",
       "compensates_operation_id": null,
       "redacted_input": null,
       "redacted_output": null,
       "rationale": {
+        "operation_id": "op_cea026c12e6e402a403ffb968c357b32d88931cf4a32e8f60add5fad93fb5e55",
         "reason_code": "provider_reconciliation_unsupported",
-        "status": "human_required"
+        "status": "human_required",
+        "tool_name": "refund_payment"
       },
       "policy_decision": null,
       "receipt": null,
@@ -610,5 +609,5 @@
       "explanation": "ledger_recorded_invariant_result"
     }
   ],
-  "final_projection_hash": "960f57c57f1a433a5561a06e94674f375b250957c9e842ff6b97c72aa27a1fad"
+  "final_projection_hash": "54169337e8cae5030df1a16490d6755c96507210f51381ec95a3611b799540df"
 }

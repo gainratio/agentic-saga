@@ -144,6 +144,34 @@ describe("projectEcommerceFlow", () => {
     expect(result.rollback.map(({ state }) => state)).toEqual(["complete", "attention", "waiting"]);
   });
 
+  it("asks a human about a step that nobody can confirm, too", () => {
+    const lost = trace("lost-response");
+    const unknown = lost.events.slice(0, 5);
+    const last = unknown.at(-1);
+    if (!last) throw new Error("fixture must include a lost reply");
+    const pause: TraceEvent = {
+      ...last,
+      event_type: "human_required",
+      saga_seq: last.saga_seq + 1,
+      after_status: "human_required",
+      redacted_output: null,
+    };
+
+    const result = projectEcommerceFlow(
+      projectReplay({ ...lost, outcome: "human_required", events: [...unknown, pause] }, 5),
+    );
+
+    expect(result.forward.find(({ id }) => id === "charge-payment")?.state).toBe("attention");
+  });
+
+  it("does not claim a confirmed payment while the refund is unclear", () => {
+    const cursor = cursorFor("compensation-failure", "reconciliation_recorded");
+
+    expect(flow("compensation-failure", cursor).headline).toBe(
+      "Checking what the payment provider actually did",
+    );
+  });
+
   it("upgrades an unresolved undo step after the matching human resolution", () => {
     const resolved = resolvedCompensation();
     const result = projectEcommerceFlow(projectReplay(resolved, resolved.events.length - 1));

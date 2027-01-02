@@ -1,9 +1,9 @@
 # Run Agentic Saga for real
 
 In short: for real use you need a real Temporal service, either Temporal Cloud or one you run
-yourself. You also run the workers, the processes that carry out the steps. Make every step safe to
-send twice, and give it a way to look up whether it happened. Finished steps are undone
-automatically, last one first. A job waits for a person only when an undo can't be confirmed.
+yourself. You also run the workers, the processes that carry out the steps. Give every step a way to
+look up whether it happened. Finished steps are undone automatically, last one first. A job waits for
+a person when nobody can tell whether a step happened, or when an undo doesn't get done.
 
 This page is for the people who keep it running. It says what Agentic Saga takes care of, what
 Temporal takes care of, and what is left to you. Before you go live, also read
@@ -57,10 +57,11 @@ a current, typed, eligible proposal.
 
 ## Effect-delivery contract
 
-Activities execute at least once. A timeout can occur after the provider accepted an operation but
-before the Worker recorded the response. Then the Workflow sends the same request once more
-with the same operation ID. Temporal durability cannot make a payment, reservation, booking, or email
-exactly once.
+An Activity that changes something runs at most once for each request the Workflow sends: Temporal
+doesn't retry it. A timeout can occur after the provider accepted an operation but before the Worker
+recorded the response. So the Workflow asks the adapter's `reconcile` before it sends anything again,
+with the same operation ID. Temporal durability alone cannot make a payment, reservation, booking, or
+email exactly once.
 
 Every side-effecting adapter must provide:
 
@@ -70,9 +71,10 @@ Every side-effecting adapter must provide:
 4. its own timeout, shorter than the 60 seconds the Workflow allows a step (30 in v0.2.0); and
 5. a clear answer when the provider refuses a command (`NoEffectConfirmed`), instead of an error.
 
-If the second request fails too, or is turned down, the Workflow reconciles once. If the provider
-proves success, the job continues from the confirmed receipt. If it proves no effect, or can't prove
-either, the Workflow undoes the finished steps.
+If the provider proves success, the job continues from the confirmed receipt. If it finds nothing, and
+still finds nothing 60 seconds after the response got lost, the Workflow sends the request again. If
+the outcome stays unknown for about ten minutes, the job waits for a person. Version 0.2.0 works
+differently: see the [changelog](../CHANGELOG.md).
 
 ## When a job waits for a person
 
@@ -80,18 +82,19 @@ When the goal can't be reached any more, the Workflow automatically compensates 
 reverse dependency order. In plain words: it undoes the finished steps, last one first. That is how a
 job normally fails, and nobody has to do anything.
 
-A job waits for a person in one case: when it can't confirm an undo. An undo that fails is sent once
-more, a second later, and then looked up once. So a payment service that is down for a few seconds is
-enough to leave a job waiting. If the service refuses the undo, the job waits at once. Only when your
-adapter says that the service is busy (`try_again=True`) is the undo sent again, for about ten minutes.
+A job waits for a person, as `human_required`, in two cases:
 
-A job can also end as `human_required`, when a step's result stays unknown or the agent fails before
-anything was done. That job is closed, and no Update can resume it. Look the step up at the
-provider and settle it there.
+- **Nobody can tell whether a step or an undo happened.** Your `reconcile` gave no clear answer for
+  about ten minutes, or the service can't look anything up.
+- **An undo doesn't get done,** for example because the service has refused it for about ten minutes.
 
-### Confirm an undo
+The job stays open until somebody has decided, however long that takes, and `handle.result()` waits
+as long. Nothing else is done or undone meanwhile.
 
-First do the undo by hand, for example on your payment service's own page. Then confirm it:
+### Answer a job that waits
+
+Look the step up at the service, for example on your payment service's own page. Then tell the job
+what you found:
 
 ```python
 from agentic_saga.temporal import (
@@ -103,27 +106,38 @@ from agentic_saga.temporal import (
 
 handle = get_saga_handle(client, saga_id)
 state = await query_saga_state(handle)
-undo = next(item for item in state.compensations if item.state == "unresolved")
-decision = HumanCompensationResolution(
-    operation_id=undo.compensation_identity.operation_id,
+question = state.events[-1].details  # Also has the "tool_name" and the "reason_code".
+answer = HumanCompensationResolution(
+    operation_id=question["operation_id"],
     based_on_event_seq=len(state.events),
     authorization_reference=reference,
+    decision="happened",
     receipt={"refunded_by_hand": "yes"},
 )
-await resolve_human_compensation(handle, decision)
+await resolve_human_compensation(handle, answer)
 ```
+
+| `decision` | What it says | What the job does |
+| --- | --- | --- |
+| `"happened"` | It happened, or you did it by hand. Needs a `receipt`: for a step, with what its undo needs | Goes on from there. This is the default |
+| `"did_not_happen"` | It did not happen | Asks your `reconcile` one last time. If that doesn't know better, sends it again |
+| `"try_again"` | You don't know either, or the service works again | Keeps trying for another ten minutes |
+| `"give_up"` | It did not happen, and it shouldn't be tried again. Only for a step, not for an undo | Asks one last time. Then undoes the finished steps, and this one too if it did happen |
 
 Your app makes the `reference` after it has checked who is approving. It has to start with `authz_`,
 followed by 16 to 128 letters, digits, `_` or `-`. The Workflow then calls the sign-off function you
-gave to `build_worker`, and that function decides whether the reference is good. The demo has a
-working one: `verify_support_lead_resolution` in
+gave to `build_worker`, and that function decides whether the reference is good for this decision. The
+demo has a working one: `verify_support_lead_resolution` in
 [`examples/order_concern/demo.py`](../examples/order_concern/demo.py).
 
 - A Query returns a read-only view of the job. That is what `query_saga_state` uses.
-- A validated Update binds the decision to one undo, and to the job as the person saw it. That is what
-  `resolve_human_compensation` sends. If the job has moved on since then, the decision is refused.
+- A validated Update binds the decision to one step or undo, and to the job as the person saw it. That
+  is what `resolve_human_compensation` sends. If the job has moved on since then, the decision is
+  refused.
 - A decision your sign-off function doesn't accept is refused too, and the job keeps waiting.
-- The decision only says that the undo was done by hand. It can't ask for another try.
+- Version 0.2.0 waits only for an undo, and the only decision is that it happened. When a step's result
+  stays unknown there, or the agent fails before anything was done, the job ends as `human_required`
+  and no Update can resume it. Look the step up at the provider and settle it there.
 
 ### Two approvals at once
 
@@ -177,13 +191,14 @@ the Temporal Web UI is not permission to decrypt private business payloads.
 2. **Deploy compatible Workers.** Pin the application artifact and task queue. Replay representative
    retained histories before rollout. Use Temporal's supported Worker/versioning strategy when a
    change would alter Workflow commands. Update the Workers first, then the programs that start jobs.
-   You can replace a Worker while an agent is choosing: the next Worker asks it again. In v0.2.0 that
-   ends the job and undoes its finished steps, so deploy it when few jobs are running.
+   You can replace a Worker at any time: the next one asks the agent again, and looks up a step that
+   was under way. In v0.2.0 that can undo the finished steps, or send one a second time, so deploy it
+   when few jobs are running.
 3. **Inject secrets into Activities.** Resolve OpenRouter and provider credentials from the
    deployment secret manager. Never pass them through Workflow history.
-4. **Observe.** Alert on failed Activities, compensation failures, every job at `human_required`
-   (both the waiting ones and the closed ones), task-queue backlog, schedule-to-start latency,
-   Workflow-task failures, and Namespace capacity.
+4. **Observe.** Alert on failed Activities, compensation failures, every job at `human_required` (it
+   waits until somebody decides), task-queue backlog, schedule-to-start latency, Workflow-task
+   failures, and Namespace capacity.
 5. **Recover provider ambiguity.** Look the step up at the provider by its operation ID. Never infer
    success from a missing response and never create a new idempotency key for the same logical effect.
 6. **Resolve a human pause.** Show minimized evidence through a Query-backed application view.

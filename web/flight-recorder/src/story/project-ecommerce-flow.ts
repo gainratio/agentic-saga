@@ -1,3 +1,4 @@
+import { humanConfirmed } from "../proof/evaluate-recovery";
 import type { ReplayProjection } from "../replay/project-replay";
 import type { TraceEvent } from "../trace/schema";
 
@@ -161,7 +162,7 @@ const ORDER_CONCERN_CONFIG: DomainFlowConfig = {
   blockedForwardTool: "book_express_courier",
   completedHeadline: "Express replacement verified and ready",
   reconciledHeadline: "Provider evidence confirms one courtesy credit",
-  unknownHeadline: "Checking whether the courtesy credit already applied",
+  unknownHeadline: "Checking what billing actually did",
   startHeadline: "Triage accepted the customer's stuck-order concern",
 };
 
@@ -213,14 +214,11 @@ function toolState(events: readonly TraceEvent[], tool: string): FlowStepState {
   if (matching.length === 0) return "waiting";
   if (matching.some(confirmsEffect)) return "complete";
   const unresolved = matching.filter(needsAttention);
-  if (unresolved.length > 0 && unresolved.every((event) => resolvedByHuman(events, event))) {
+  if (unresolved.length > 0 && unresolved.every((event) => humanConfirmed(events, event))) {
     return "complete";
   }
   if (unresolved.length > 0) {
-    const needsHuman = events.at(-1)?.after_status === "human_required";
-    return needsHuman && matching.some((event) => event.direction === "compensation")
-      ? "attention"
-      : "checking";
+    return events.at(-1)?.after_status === "human_required" ? "attention" : "checking";
   }
   return matching.some((event) => event.event_type.endsWith("observed")) ? "complete" : "active";
 }
@@ -231,26 +229,15 @@ function confirmsEffect(event: TraceEvent): boolean {
   );
 }
 
-/** A matching, authenticated human decision is the recovery evidence for that undo. */
-function resolvedByHuman(events: readonly TraceEvent[], compensation: TraceEvent): boolean {
-  return (
-    compensation.direction === "compensation" &&
-    compensation.operation_id !== null &&
-    events.some(
-      (event) =>
-        event.saga_seq > compensation.saga_seq &&
-        event.event_type === "human_resolved" &&
-        event.authority === "human" &&
-        event.operation_id === compensation.operation_id,
-    )
-  );
-}
+const UNCLEAR_KINDS: ReadonlySet<unknown> = new Set([
+  "outcome_unknown",
+  "reconcile_conflict",
+  "reconcile_pending",
+  "reconcile_unsupported",
+]);
 
 function needsAttention(event: TraceEvent): boolean {
-  const kind = outputKind(event);
-  return (
-    kind === "outcome_unknown" || kind === "reconcile_conflict" || kind === "reconcile_pending"
-  );
+  return UNCLEAR_KINDS.has(outputKind(event));
 }
 
 function outputKind(event: TraceEvent): unknown {
@@ -285,9 +272,7 @@ function headlineFor(projection: ReplayProjection, config: DomainFlowConfig): st
     return "Every completed change was safely undone";
   }
   if (projection.currentStatus === "succeeded_verified") return config.completedHeadline;
-  if (outputKind(projection.currentEvent) === "outcome_unknown") {
-    return config.unknownHeadline;
-  }
+  if (needsAttention(projection.currentEvent)) return config.unknownHeadline;
   if (projection.currentEvent.event_type === "reconciliation_recorded") {
     return config.reconciledHeadline;
   }

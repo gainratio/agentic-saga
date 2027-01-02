@@ -110,14 +110,15 @@ enforce provider spend. Configure provider-side budget and rate limits before a 
 
 ## Activity delivery and external effects
 
-Temporal may retry an Activity after the provider completed an effect but its response was lost. In
-version 0.2.0 every failed step is sent once more with the same operation ID, before the library asks
-the provider what happened. So every provider must recognize a repeated operation ID. One that
-doesn't can charge or refund twice.
+A provider can complete an effect although its response gets lost. The library asks the provider what
+happened before it sends anything again. Version 0.2.0 sends every failed step once more first, with
+the same operation ID, so a provider that doesn't recognize a repeated ID can charge or refund twice.
+With any version, a computer that freezes during a step and wakes up minutes later may send that step
+a second time. Only a provider that recognizes the ID is safe from that.
 
 Every side-effecting tool needs that stable ID as its idempotency key, a typed receipt, a
 reconciliation that gives the provider's own answer, and its own timeout, shorter than the 60 seconds
-a step may take (30 in version 0.2.0). Do not report "no effect" unless you are sure. The
+a step may take (30 in version 0.2.0). Report "no effect" as final only when you are sure. The
 [integration guide](docs/integration.md#when-something-goes-wrong) says what happens when a step or an
 undo fails.
 

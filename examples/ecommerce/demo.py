@@ -124,9 +124,7 @@ async def verify_demo_human_resolution(
     request: HumanResolutionVerificationRequest,
 ) -> HumanResolutionVerificationResult:
     expected = _demo_authorization(
-        request.saga_id,
-        request.operation_id,
-        request.based_on_event_seq,
+        request.saga_id, request.operation_id, request.based_on_event_seq, request.decision
     )
     if not hmac.compare_digest(request.authorization_reference, expected):
         return HumanResolutionVerificationResult.rejected("authorization_denied")
@@ -303,13 +301,15 @@ def _resolution(
         operation_id=operation_id,
         based_on_event_seq=event_seq,
         authorization_reference=authorization
-        or _demo_authorization(state.saga_id, operation_id, event_seq),
+        or _demo_authorization(state.saga_id, operation_id, event_seq, "happened"),
+        decision="happened",
         receipt={"operator_confirmation": "refund_verified"},
     )
 
 
-def _demo_authorization(saga_id: str, operation_id: str, event_seq: int) -> str:
-    material = f"{saga_id}\0{operation_id}\0{event_seq}".encode()
+def _demo_authorization(saga_id: str, operation_id: str, event_seq: int, decision: str) -> str:
+    """Sign one decision about one step at one moment, so that it is good for nothing else."""
+    material = f"{saga_id}\0{operation_id}\0{event_seq}\0{decision}".encode()
     digest = hmac.new(_DEMO_AUTHORIZATION_SECRET, material, sha256).hexdigest()
     return f"authz_{digest}"
 

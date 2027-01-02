@@ -48,7 +48,12 @@ describe("recorded recovery evaluation", () => {
     expect(recovery.completed).toBe(false);
   });
 
-  it("accepts an unknown compensation only after a matching human resolution", () => {
+  it.each([
+    [undefined, true],
+    ["happened", true],
+    ["did_not_happen", false],
+    ["try_again", false],
+  ])("takes the word of a person (%s) as proof of an undo: %s", (decision, completed) => {
     const source = trace().events;
     const refund = source.find(({ tool_name }) => tool_name === "refund_payment");
     if (!refund) throw new Error("fixture must include a refund");
@@ -62,10 +67,11 @@ describe("recorded recovery evaluation", () => {
       authority: "human",
       direction: null,
       compensates_operation_id: null,
+      rationale: decision ? { decision } : {}, // 0.2.0 knew only one decision and didn't name it.
     };
     const resolved = [...unknown, resolution];
 
-    expect(evaluateRecovery(resolved, "compensated_verified", true).completed).toBe(true);
+    expect(evaluateRecovery(resolved, "compensated_verified", true).completed).toBe(completed);
   });
 
   it("rejects a record bound to a different target or an empty compensation list", () => {

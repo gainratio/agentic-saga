@@ -59,7 +59,7 @@ _STORIES: Final[dict[ScenarioName, str]] = {
     ScenarioName.BUSINESS_FAILURE: "delivery fails after payment, so earlier steps are undone",
     ScenarioName.HAPPY_PATH: "every step works",
     ScenarioName.LOST_RESPONSE: (
-        "the payment gets no reply, not even on a second try, so the run asks if it went through"
+        "the payment gets no reply, so the run asks if it went through instead of paying again"
     ),
     ScenarioName.COMPENSATION_FAILURE: "the refund cannot be proven, so a person must decide",
 }

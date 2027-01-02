@@ -5,7 +5,8 @@ developers who know Temporal.
 
 In short: the agent can only pick from the steps allowed right now. The Temporal Workflow checks the
 pick, records it, runs the step as an Activity, and undoes finished steps in reverse order. It waits
-for a person only when it can't confirm an undo, and your app has to check who that person is.
+for a person when nobody can tell whether a step happened, or when an undo doesn't get done. Your app
+has to check who that person is.
 [When something goes wrong](integration.md#when-something-goes-wrong) says what happens when a step,
 an undo, a worker, or the AI fails, and what the library can't do yet.
 
@@ -17,9 +18,8 @@ Agentic Saga provides:
 - typed and bounded Workflow, Activity, Query, and Update contracts;
 - a bounded agent-decision Activity;
 - deterministic tool eligibility and proposal validation;
-- at-least-once effect execution with stable operation identity;
-- after a failed or lost step, one more request with the same identity, then reconciliation before
-  anything is undone;
+- a stable operation identity, and at most one execution of an effect for each request;
+- after a lost answer, reconciliation before anything is sent again or undone;
 - reverse-order compensation for confirmed effects;
 - authenticated, sequence-bound human resolution; and
 - a redacted, domain-neutral trace projection.
@@ -51,10 +51,12 @@ credential, idempotency key, or human authorization token.
 flowchart TD
     F["forward work"] -->|"when final proof succeeds"| S["succeeded_verified"]
     F -->|"when the goal becomes unreachable"| C["compensation in reverse dependency order"]
+    F -->|"when it does, and nothing was done"| A["aborted_clean"]
+    F -->|"when a step's result stays unknown"| H["human_required, waiting"]
+    H -->|"when a person has decided about the step"| F
     C -->|"when every journaled undo has a confirmed outcome"| CV["compensated_verified"]
-    C -->|"when an undo remains unresolved"| H["human_required, waiting"]
-    H -->|"when a person confirms the undo"| C
-    C -->|"when everything is undone, but a step's result stayed unknown"| HC["human_required, closed"]
+    C -->|"when an undo doesn't get done"| H
+    H -->|"when a person has decided about the undo"| C
 ```
 
 A confirmed outcome is a provider receipt, a reconciliation that confirms the undo, or a verified
@@ -63,26 +65,31 @@ human resolution. `compensated_verified` rests on those per-step outcomes; the
 reverse order and is not an invariant evaluation.
 
 An ordinary business failure does not require a human. The Workflow compensates automatically. It
-waits for a human when an undo fails twice and reconciliation can't confirm it. A Workflow that ends
-as `human_required` because a forward step's result stayed unknown is closed, and nothing can resume
-it.
+waits for a human when its patience (ten minutes by default) was not enough to learn whether a step
+happened, or to get an undo done. `human_required` always means that the Workflow is open and waits.
+Version 0.2.0 also closed Workflows as `human_required`, and nothing can resume those.
 
 ## At-least-once boundary
 
-Temporal may deliver an Activity more than once. The Activity request carries stable Saga, tool,
-and operation identity. A provider adapter must treat the same identity plus the same command as
-the same logical effect and reject identity reuse with a different command.
+Temporal delivers an effect Activity at most once for each request, but the Workflow may send a
+request again. The Activity request carries stable Saga, tool, and operation identity. A provider
+adapter must treat the same identity plus the same command as the same logical effect and reject
+identity reuse with a different command.
 
 A successful effect returns a typed receipt. If an Activity fails or its reply is lost, the Workflow
-sends the same request once more with the same identity. If that fails too, or is turned down, it
-reconciles once: a "no" to the second request says nothing about the first.
-Reconciliation can establish that:
+reconciles before it does anything else. Reconciliation can establish that:
 
 - the effect occurred, so the job continues with the receipt;
-- no effect occurred, so the finished steps are undone; or
-- the result remains unknown, so the finished steps are undone and the job ends as `human_required`.
+- no effect occurred, so the same request is sent again with the same identity; or
+- the result remains unknown, so the Workflow asks again with growing waits, and then waits for a
+  person.
 
-Compensation is also at least once and needs the same idempotency and reconciliation discipline.
+"I found nothing" proves that no effect occurred only when it is still the answer 60 seconds after the
+reply got lost, or when the adapter marks it as `final`. A "no" to a repeated request says nothing
+about the first one, so the Workflow reconciles again.
+
+The same rules hold for a compensation. The difference is that a compensation is owed until it is
+done: a refusal doesn't end it, and it can't be given up.
 
 ## Human boundary
 
@@ -92,7 +99,7 @@ Compensation is also at least once and needs the same idempotency and reconcilia
 Before an Update is accepted, the application-owned verifier must authenticate the person,
 authorize access to the Saga, and bind the decision to the unresolved operation. The Workflow
 rejects stale event sequences and state-incompatible decisions. An accepted decision is recorded
-in history and resumes compensation. If two arrive at once, the first counts and the second is refused.
+in history and resumes the Workflow. If two arrive at once, the first counts and the second is refused.
 In version 0.2.0 the second one jams the Workflow
 ([how to free it](operations.md#two-approvals-at-once)).
 

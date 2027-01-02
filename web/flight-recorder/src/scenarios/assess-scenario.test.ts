@@ -143,6 +143,18 @@ describe("scenario assessment", () => {
     );
   });
 
+  it("does not call it a safe stop when the unclear refund was sent once more", () => {
+    const stopped = trace("compensation-failure");
+    const events = stopped.events.map((event) =>
+      event.event_type === "reconciliation_recorded"
+        ? { ...event, event_type: "compensation_outcome_recorded" as const }
+        : event,
+    );
+    expect(assessScenario(entry("compensation-failure"), { ...stopped, events }).state).toBe(
+      "failed",
+    );
+  });
+
   it("does not green-check a safe-stop claim with unrelated payment evidence", () => {
     const stopped = trace("compensation-failure");
     const events = stopped.events.map((event) =>

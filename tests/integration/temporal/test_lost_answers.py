@@ -61,7 +61,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.temporal]
 type Decision = Literal["happened", "did_not_happen", "try_again", "give_up"]
 _REPOSITORY = Path(__file__).parents[3]
 _SAGA_ID = "saga_0000000000000001"
-_RECEIPT: JsonObject = {"confirmed_by": "phone"}
+_RECEIPT: JsonObject = {"confirmed_by": "phone", "session_id": "call-7"}
 _BUSY = NoEffectConfirmed(reason="too many requests", try_again=True)
 _ENDINGS = {
     "charge": SagaStatus.SUCCEEDED_VERIFIED,
@@ -360,6 +360,8 @@ async def test_a_person_says_that_it_happened(trouble: str) -> None:
     last = state.compensations[-1]
     receipt = last.compensation_receipt if trouble == "refund" else last.forward_receipt
     assert receipt == _RECEIPT
+    shown = next(event.details for event in state.events if event.kind == "human_resolved")
+    assert shown["public_receipt"] == {"confirmed_by": "phone", "session_id": "[REDACTED]"}
     assert len(provider.requests) == 1
     assert state.status is _ENDINGS[trouble]
 

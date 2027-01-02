@@ -8,7 +8,7 @@
       "mode": "scripted",
       "presentation": "ecommerce",
       "trace_ref": "happy-path.json",
-      "trace_sha256": "4f5fb98c55c853ec95cc2540d6361bef1734047a4c4af5e382ec6a1f984acfe8"
+      "trace_sha256": "357f038de57dc80cf43e134be7e1362f4e9eb29afb167d376a879dcaa55e7fb1"
     },
     {
       "id": "lost-response",
@@ -17,7 +17,7 @@
       "mode": "scripted",
       "presentation": "ecommerce",
       "trace_ref": "lost-response.json",
-      "trace_sha256": "a55aa617a1a9f5f2fe9dd5dbc7f8e50d2c50e295ae4643b9f6a90c963737da6f"
+      "trace_sha256": "6c5867ab922b0220a2ba9830bce64ccc3edfdb2b4cd9fde9ef6d63ce85e0ba3e"
     },
     {
       "id": "business-failure",
@@ -26,7 +26,7 @@
       "mode": "scripted",
       "presentation": "ecommerce",
       "trace_ref": "business-failure.json",
-      "trace_sha256": "b63d0087af692207e880646681e82c69d01010180a920b81613d72ff04b46086"
+      "trace_sha256": "a52536142a86ba0d5355ee708c313651f7e20072bbb0d073651a491ae683ac02"
     },
     {
       "id": "compensation-failure",
@@ -35,7 +35,7 @@
       "mode": "scripted",
       "presentation": "ecommerce",
       "trace_ref": "compensation-failure.json",
-      "trace_sha256": "96166822db5e29110e8139a96a7d02d61da1f9097a3cfe6cb2e71ae08f2b8cf3"
+      "trace_sha256": "a8ca01da65066419e90d8d3de9260eac8ba77ff29d42971f7056ef951d29a571"
     }
   ]
 }

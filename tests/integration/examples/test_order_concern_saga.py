@@ -60,6 +60,7 @@ async def test_lost_response_reconciles_courtesy_credit_without_double_crediting
     assert isinstance(outcome, OrderConcernRun)
     assert outcome.state.status is SagaStatus.SUCCEEDED_VERIFIED
     credit_counts = next(item for item in outcome.counts if item.tool == "issue_shipping_credit")
+    assert credit_counts.executes == 1
     assert credit_counts.effects == 1
     assert credit_counts.reconciliations == 1
 

@@ -183,7 +183,6 @@ def build_registry(provider: OrderResolutionProvider) -> ToolRegistry:
 def _effect_def(provider: OrderResolutionProvider, spec: _Spec) -> EffectToolDefinition[BaseModel]:
     reversibility = Reversibility.SEMANTIC if spec.compensation else Reversibility.IRREVERSIBLE
     capabilities = ToolCapabilities(
-        idempotency_retention_seconds=86_400,
         reconciliation_supported=True,
         cancellation_supported=False,
         fencing_supported=True,

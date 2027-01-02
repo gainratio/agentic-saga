@@ -40,7 +40,7 @@ interface StoryCopy {
   readonly proofPassed: string;
   readonly proofFailed: string;
   readonly unknownUndoCaption: string;
-  readonly checkingUndoReply: string;
+  readonly lostUndoReply: string;
 }
 
 const STATUS: Readonly<Record<FlowStepState, string>> = {
@@ -108,12 +108,12 @@ const ECOMMERCE_COPY: StoryCopy = {
   },
   settledReply: "The card company confirmed one charge.",
   lostChargeReply:
-    "The card company didn't reply, not even to a second try. Asking whether the card was charged.",
+    "The card company didn't reply. Asking whether the card was charged, instead of charging it again.",
   proofPassed: "The final check passed: the order really went through.",
   proofFailed: "The final check failed: the delivery company turned the order down.",
   unknownUndoCaption:
     "The refund can't be confirmed. Stopping to ask a person instead of guessing.",
-  checkingUndoReply: "Asking the card company whether the refund went through…",
+  lostUndoReply: "The card company didn't reply. Asking whether the refund went through…",
 };
 
 const ORDER_CONCERN_COPY: StoryCopy = {
@@ -174,12 +174,12 @@ const ORDER_CONCERN_COPY: StoryCopy = {
   },
   settledReply: "Billing confirmed one $15 courtesy credit.",
   lostChargeReply:
-    "Billing didn't reply, not even to a second try. Asking whether the $15 credit was applied.",
+    "Billing didn't reply. Asking whether the $15 credit was applied, instead of adding it again.",
   proofPassed: "The depot check passed: the original parcel was stopped before leaving.",
   proofFailed: "The depot check failed: the original parcel was just scanned onto a truck.",
   unknownUndoCaption:
     "The $15 credit removal can't be confirmed. Stopping to ask a support lead instead of guessing.",
-  checkingUndoReply: "Asking billing whether the $15 credit removal went through…",
+  lostUndoReply: "Billing didn't reply. Asking whether the $15 credit was removed…",
 };
 
 export interface PlainStoryOptions {
@@ -253,15 +253,12 @@ function captionFor(event: TraceEvent, copy: StoryCopy): string {
       ? "Every step is done. Wrapping up."
       : (copy.doing[event.tool_name] ?? "Working…");
   }
+  if (outputKind(event) === "outcome_unknown") return lostReply(event, copy);
   if (event.event_type === "compensation_outcome_recorded") {
-    return outputKind(event) === "outcome_unknown"
-      ? copy.unknownUndoCaption
-      : (copy.undone[event.tool_name ?? ""] ?? "Working…");
+    return copy.undone[event.tool_name ?? ""] ?? "Working…";
   }
   if (event.event_type === "effect_outcome_recorded") {
-    return outputKind(event) === "outcome_unknown"
-      ? lostReply(event, copy)
-      : (copy.done[event.tool_name ?? ""] ?? "Working…");
+    return copy.done[event.tool_name ?? ""] ?? "Working…";
   }
   if (event.event_type === "invariant_evaluated") {
     return event.redacted_output?.verified === true ? copy.proofPassed : copy.proofFailed;
@@ -269,14 +266,15 @@ function captionFor(event: TraceEvent, copy: StoryCopy): string {
   if (event.event_type === "reconciliation_recorded") {
     return outputKind(event) === "reconcile_effect_confirmed"
       ? `${copy.settledReply} Carrying on.`
-      : copy.checkingUndoReply;
+      : copy.unknownUndoCaption;
   }
   return copy.fixedCaptions[event.event_type] ?? "Working…";
 }
 
 function lostReply(event: TraceEvent, copy: StoryCopy): string {
+  if (event.direction === "compensation") return copy.lostUndoReply;
   if (event.tool_name === copy.chargeTool) return copy.lostChargeReply;
-  return "No reply, not even to a second try. Asking what happened.";
+  return "No reply. Asking what happened, instead of trying again.";
 }
 
 function outputKind(event: TraceEvent): unknown {

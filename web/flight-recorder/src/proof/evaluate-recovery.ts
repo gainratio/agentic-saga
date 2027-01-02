@@ -6,8 +6,8 @@ import type { SagaStatus, TraceEvent } from "../trace/schema";
  * The Workflow records `compensation_completed` after its journaled compensations ran
  * newest-first. That record is not an invariant proof, so it is never treated as one:
  * each operation it lists must also carry its own recorded compensation outcome — a
- * confirmed provider receipt, or an unknown outcome followed by a matching human
- * resolution — before the recovery counts as complete.
+ * confirmed provider receipt, or an unknown outcome that a person confirmed — before the
+ * recovery counts as complete.
  */
 export interface RecoveryEvaluation {
   readonly compensatedOperationIds: readonly string[];
@@ -48,7 +48,7 @@ function confirmed(events: readonly TraceEvent[], forwardId: string): boolean {
     (event) =>
       event.direction === "compensation" &&
       event.compensates_operation_id === forwardId &&
-      (confirmedOutcome(event) || humanResolved(events, event)),
+      (confirmedOutcome(event) || humanConfirmed(events, event)),
   );
 }
 
@@ -57,14 +57,16 @@ function confirmedOutcome(event: TraceEvent): boolean {
   return typeof kind === "string" && confirmedKinds.has(kind);
 }
 
-function humanResolved(events: readonly TraceEvent[], compensation: TraceEvent): boolean {
+/** A person looked and said "it happened". Release 0.2.0 knew no other decision and named none. */
+export function humanConfirmed(events: readonly TraceEvent[], unclear: TraceEvent): boolean {
   return events.some(
     (event) =>
-      event.saga_seq > compensation.saga_seq &&
+      event.saga_seq > unclear.saga_seq &&
       event.event_type === "human_resolved" &&
       event.authority === "human" &&
       event.operation_id !== null &&
-      event.operation_id === compensation.operation_id,
+      event.operation_id === unclear.operation_id &&
+      (event.rationale.decision ?? "happened") === "happened",
   );
 }
 

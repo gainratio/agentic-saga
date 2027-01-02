@@ -20,7 +20,7 @@ Feature: A checkout Saga keeps every external change safe
     Given payment succeeds but its response is lost
     When the agent pursues the checkout goal through a Temporal Saga
     Then the Temporal Saga finishes as "succeeded_verified"
-    And payment has 2 execution attempts, 1 effect, and 1 reconciliation
+    And payment has 1 execution attempt, 1 effect, and 1 reconciliation
     And fulfillment continues only after payment is confirmed
 
   Scenario: An uncertain refund pauses for an authorized person
@@ -32,4 +32,4 @@ Feature: A checkout Saga keeps every external change safe
     And a valid human decision resumes compensation
     And the Temporal Saga finishes as "compensated_verified"
     And compensation happens in the order "cancel_fulfillment,refund_payment,release_inventory"
-    And provider "refund_payment" reports 2 executions, 1 effects, and 1 reconciliations
+    And provider "refund_payment" reports 1 execution, 1 effect, and 1 reconciliation
