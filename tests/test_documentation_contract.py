@@ -132,7 +132,8 @@ def test_docs_promise_the_retries_and_the_time_limit_the_workflow_uses() -> None
     assert "the same request is sent once more, with the same ID" in readme
     assert "one failed call to the AI while it picks a step ends the job" in readme
     assert "It can't run a step longer than 30 seconds" in readme
-    assert "Sends it once more with the same ID, a second later" in guide
+    # Once in the row about a step, once in the row about an undo.
+    assert guide.count("Sends it once more with the same ID, a second later") == 2
     assert "It doesn't ask the AI again" in guide
     assert "takes longer than 30 seconds" in guide
 
