@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agentic-saga"
 dynamic = ["version"]
-description = "Turn a customer's messy order concern into a safe multi-step fix on Temporal, with automatic undo if a step fails."
+description = "A Python library that undoes an AI agent's finished steps when a later step fails. You write the undo for each step."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "MIT"
@@ -102,7 +102,6 @@ include = [
   "/PROVENANCE.md",
   "/docs/ARCHITECTURE.md",
   "/docs/GETTING_STARTED.md",
-  "/docs/NORTHSTAR-REVIEW.md",
   "/docs/adr",
   "/docs/agent-adapter.md",
   "/docs/assets",
@@ -134,6 +133,10 @@ max-complexity = 5
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["PLR2004", "S101", "S603", "S607"]
+
+[tool.ruff.format]
+# The code in the docs is cut from the examples, and a test compares the two. Leave it as it is.
+exclude = ["*.md"]
 
 [tool.mypy]
 python_version = "3.12"

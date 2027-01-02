@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TypeAliasType, get_args
+
+from agentic_saga import SagaWorkflowInput, temporal
+from agentic_saga.contracts.outcomes import EffectOutcome, ReconciliationOutcome
+from agentic_saga.temporal import workflow
 
 ROOT = Path(__file__).parents[1]
 PUBLIC_RELEASE_DOCS = (
@@ -68,7 +73,20 @@ def test_integration_guide_explains_agent_compensation_and_human_boundary() -> N
     assert all(value in guide for value in required)
 
 
-def test_temporal_safety_contract_names_public_integration_legos() -> None:
+def test_integration_guide_names_every_answer_a_step_can_give() -> None:
+    guide = _read("docs/integration.md")
+    answers = (*_answers(EffectOutcome), *_answers(ReconciliationOutcome))
+
+    assert len(answers) == 9
+    assert [name for name in answers if f"`{name}" not in guide] == []
+
+
+def _answers(outcome: TypeAliasType) -> tuple[str, ...]:
+    union, *_ = get_args(outcome.__value__)
+    return tuple(answer.__name__ for answer in get_args(union))
+
+
+def test_temporal_safety_contract_names_the_public_functions() -> None:
     contract = _read("docs/temporal-safety-contract.md")
     required = (
         "TemporalActivities",
@@ -79,6 +97,7 @@ def test_temporal_safety_contract_names_public_integration_legos() -> None:
         "resolve_human_compensation",
     )
     assert all(value in contract for value in required)
+    assert all(hasattr(temporal, value) for value in required)
 
 
 def test_temporal_safety_contract_maps_claims_to_existing_evidence() -> None:
@@ -94,12 +113,33 @@ def test_operations_freezes_delivery_and_human_resolution_boundaries() -> None:
     required = (
         "Activities execute at least once",
         "stable idempotency key",
-        "reconcile before retrying or compensating",
+        "sends the same request once more with the same operation ID",
         "automatically compensates confirmed effects in reverse dependency order",
         "A Query returns a read-only",
         "A validated Update binds the decision",
     )
     assert all(value in operations for value in required)
+
+
+def test_docs_promise_the_retries_and_the_time_limit_the_workflow_uses() -> None:
+    settings = SagaWorkflowInput.model_fields
+    assert workflow._TOOL_RETRY.maximum_attempts == 2
+    assert workflow._TOOL_RETRY.initial_interval.total_seconds() == 1
+    assert settings["call_timeout_seconds"].default == 60
+    assert settings["patience_seconds"].default == 600
+    assert list(workflow._growing_waits(600)) == [1, 2, 4, 8, 16, 32, *[60] * 9]
+
+    readme = _normalized("README.md")
+    guide = _normalized("docs/integration.md")
+    assert "the same request is sent once more, with the same ID" in readme
+    assert "If the AI doesn't answer, it is asked again for ten minutes" in readme
+    assert "That can be 16 paid calls" in readme
+    assert "It can't run a step longer than 60 seconds" in readme
+    # Once in the row about a step, once in the row about an undo.
+    assert guide.count("Sends it once more with the same ID, a second later") == 2
+    assert "after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute" in guide
+    assert "up to 16 calls for one step" in guide
+    assert "takes longer than 60 seconds" in guide
 
 
 def test_security_requires_encryption_kms_and_namespace_access_for_private_data() -> None:
@@ -133,11 +173,15 @@ def test_release_docs_separate_deterministic_proof_from_live_model_quality() -> 
 
 def test_owned_document_links_resolve() -> None:
     paths = (
+        "docs/ARCHITECTURE.md",
         "docs/integration.md",
+        "docs/agent-adapter.md",
+        "docs/context-manifest.md",
         "SECURITY.md",
         "PROVENANCE.md",
         "docs/operations.md",
         "docs/temporal-safety-contract.md",
+        "examples/order_concern/README.md",
     )
     for path in paths:
         _assert_relative_links_resolve(ROOT / path)

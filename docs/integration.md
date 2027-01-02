@@ -1,13 +1,12 @@
 # Use Agentic Saga in your own app
 
-TL;DR: you register each step your job can take, pair every step that changes something with the
-step that undoes it, plug in something that picks the next step (a script or an AI model), and
-run it on Temporal. The library checks every choice, runs the step, proves the end result, and
-undoes finished steps newest-first when the job cannot be proven done.
+This guide shows you how to add Agentic Saga to your own Python app. You list the steps your job
+can take, name the step that undoes each one, choose what picks the next step (a script or an AI
+model), and run it on Temporal.
 
-This guide walks through the smallest complete program,
-[`examples/quickstart/trip.py`](../examples/quickstart/trip.py), then covers what changes when you
-move from that example to real services. The README shows the short version.
+It starts with the smallest complete program,
+[`examples/quickstart/trip.py`](../examples/quickstart/trip.py), and then covers what changes when
+you connect real services. To watch a demo first, see the [README](../README.md#try-it).
 
 ## 1. Install
 
@@ -40,6 +39,64 @@ Temporal's Rust core may also print a `WARN ... Temporal Server 1.16.0 or newer 
 first. It comes from the throwaway test server and is harmless. The file also runs unchanged in
 your own project after the install line above (`python trip.py`).
 
+Here is the code in three pieces, copied from that file. A test fails if the two stop matching.
+First, register each step that changes something, and name the step that undoes it:
+
+```python
+def build_registry(forward: list[str], undo: list[str]) -> ToolRegistry:
+    return ToolRegistry(
+        (
+            booking("book_flight", "cancel_flight", forward),
+            booking("book_hotel", "cancel_hotel", forward),
+            booking("cancel_flight", None, undo),
+            booking("cancel_hotel", None, undo),
+            ReadToolDefinition("confirm_trip", Trip, TripCheck, FakeTripCheck(forward)),
+        )
+    )
+```
+
+`booking(...)` wraps your API call in an `EffectToolDefinition`; `confirm_trip` is a read-only
+check. Then tell the workflow the order of the steps and which check proves the job is done:
+
+```python
+WORKFLOW_TOOLS = (
+    WorkflowTool(name="book_flight", kind="effect", compensation_tool="cancel_flight"),
+    WorkflowTool(
+        name="book_hotel",
+        kind="effect",
+        compensation_tool="cancel_hotel",
+        prerequisites=("book_flight",),
+    ),
+    WorkflowTool(
+        name="confirm_trip", kind="read", proof_for_success=True, prerequisites=("book_hotel",)
+    ),
+)
+```
+
+Finally, start a worker (the process that runs the steps) and the saga, and wait for the result.
+`ScriptedAgent()` picks the steps from a fixed list. To let an AI model pick them, build a driver
+from the [AI model guide](agent-adapter.md) and pass it instead. To read a customer's message
+before any job starts, as the demo does, call `start_concern_saga(...)` in place of
+`start_saga(...)`. The demo matches words. To have an AI model read the message, use
+`build_pydantic_ai_concern_classifier(...)`:
+
+```python
+    activities = TemporalActivities(ScriptedAgent(), build_registry(forward, undo), BUDGET)
+    async with (
+        await WorkflowEnvironment.start_time_skipping(
+            data_converter=pydantic_data_converter
+        ) as env,
+        build_worker(
+            env.client,
+            task_queue=TASK_QUEUE,
+            activities=activities,
+            human_resolution_activity=no_human_operator,
+        ),
+    ):
+        handle = await start_saga(env.client, trip_saga(), task_queue=TASK_QUEUE)
+        state = await handle.result()
+```
+
 The file has seven numbered blocks. Here is what each one is for:
 
 | Block | What you write | Why |
@@ -49,7 +106,7 @@ The file has seven numbered blocks. Here is what each one is for:
 | 3. Registry | One `EffectToolDefinition` per changing step, with `compensate_with` naming its undo | The library knows how to undo each step |
 | 4. Workflow tools | `WorkflowTool` entries: order (`prerequisites`), undo pairing, which read proves success | The workflow only offers steps whose prerequisites are done |
 | 5. Agent | An `AgentDriver` with `next_action(observation, available_tools)` | Picks one of the offered steps, or says it is finished |
-| 6. Goal and limits | `SagaGoal`, `ExecutionBudget`, `SagaWorkflowInput` | Caps turns and tool calls; the agent cannot exceed them |
+| 6. Goal and limits | `SagaGoal`, `ExecutionBudget`, `SagaWorkflowInput` | Caps turns and tool calls. The agent can't exceed them, and a job that asks for more than the budget fails before its first step |
 | 7. Run | `TemporalActivities`, `build_worker`, `start_saga` | Starts a worker and the workflow, and waits for the result |
 
 A few rules the example follows that are easy to miss:
@@ -61,10 +118,24 @@ A few rules the example follows that are easy to miss:
   `tool_contract_mismatch`.
 - **An undo step receives the forward step's arguments merged with its result,** filtered to the
   undo step's input fields. Give the forward and undo steps compatible input models.
-- **A proof step must return `verified: true` to count as success.** Anything else means the job
-  is not proven, which starts the undo.
-- **`build_worker` needs a human sign-off activity** even if no undo in your app can fail. The
-  example registers one that always refuses. See [Operations](operations.md) for a real one.
+- **Mark one check as the proof that the job worked.** Put `proof_for_success=True` on a read-only
+  step that looks at the real state again. It must return `verified: true`. Anything else means the
+  job is not proven, which starts the undo.
+- **Without a marked check, a job can't finish as a success.** Its finished steps are undone. If you
+  really can't check the result, set `require_terminal_proof=False` on `SagaWorkflowInput`.
+- **Every step that changes something needs an undo.** `WorkflowTool` refuses one without it.
+- **Give the job at least one more turn than it has steps** (`max_agent_turns`). Saying "I'm
+  finished" takes a turn too. If the turns run out first, everything is undone, unless the last check
+  has passed. In 0.2.0 it is undone even then.
+- **Make the `saga_id` from your order number,** for example
+  `"saga_" + hashlib.sha256(order_id.encode()).hexdigest()`. Then Temporal refuses to start the same
+  order twice, for as long as it keeps the finished job. It refuses an order that was undone too. To
+  try that one again, include an attempt number, for example by hashing `f"{order_id}-2"`. `trip.py`
+  uses a random ID because it books nothing.
+- **`build_worker` needs a sign-off activity,** the function that decides whether a person may approve
+  something. You need one even if no undo in your app can fail. `trip.py` has one that always refuses.
+  The demo has a working one: `verify_support_lead_resolution` in
+  [`examples/order_concern/demo.py`](../examples/order_concern/demo.py).
 
 ## 3. Run Temporal for real
 
@@ -126,44 +197,118 @@ client = await connect_cloud_client(cloud)
 | Local manual development | `temporal server start-dev`; disposable service and Web UI |
 | Production | Temporal Cloud or an operated, production-ready self-hosted Temporal Service |
 
-Step inputs and results are stored in Temporal's history. If private data goes in, configure the
-client and workers with the same encrypting Payload Codec backed by your key management service,
-and limit who can read the namespace. See [SECURITY.md](../SECURITY.md).
+Step inputs and results are stored in Temporal's history. If private data goes in,
+[encrypt it](../SECURITY.md#encrypt-private-data), and limit who can read the namespace.
 
 ## 4. Connect real services
 
-The fake adapters in `trip.py` always succeed. Real ones need three things:
+The fake adapters in `trip.py` always succeed. Real ones need four things. The ecommerce example
+shows 1, 2, and 4, in [`examples/ecommerce/provider.py`](../examples/ecommerce/provider.py).
 
-- **A stable request ID.** Temporal runs activities at least once. Pass the step's
-  `context.operation_id` to your provider as its idempotency key, so a repeated call is
-  recognized instead of charging twice.
-- **A real `reconcile`.** When a reply is lost, the workflow asks the adapter what happened before
-  doing anything else. Look the operation up by its ID and return what you found:
-  `ReconcileEffectConfirmed`, `ReconcileNoEffectConfirmed`, `ReconcilePending`,
-  `ReconcileConflict`, or `ReconcileUnsupported` when you cannot tell.
-- **The reference you need to undo it.** Return it in the step's result so the undo step receives
-  it.
+**1. Send the step's ID with every request.** It is `context.operation_id`. Payment services call
+this an idempotency key. The same step can be sent twice, always with the same ID, and the service
+must recognize the second one. If yours ignores the ID, a customer can be charged twice.
 
-The ecommerce example implements all three; read
-[`examples/ecommerce/provider.py`](../examples/ecommerce/provider.py).
+**2. Write a real `reconcile`.** The library calls it when it can't tell whether a step happened.
+Look the step up by its ID and return one of these:
+
+- `ReconcileEffectConfirmed`: it happened. Include the result.
+- `ReconcileNoEffectConfirmed`: it did not happen. Only say this when you are sure. If the request
+  may still be on its way, the customer could be charged after the job has ended.
+- `ReconcilePending`: it is still being worked on.
+- `ReconcileConflict` or `ReconcileUnsupported`: you can't tell.
+
+If your service does not recognize repeated IDs, give the call its own timeout, shorter than the 60
+seconds a step may take (30 in 0.2.0). Catch the error inside `execute`, and return
+`OutcomeUnknown(correlation="no reply")` from `agentic_saga.contracts.outcomes`. Then the library
+calls `reconcile` right away and doesn't send the step again. That covers a lost reply, but not a
+crash.
+
+**3. Return what the undo needs,** such as the payment reference:
+`EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets it from the step's result.
+The library cleans that result first, so in 0.2.0:
+
+- Don't name a field like a secret. `authorization_id`, `session_id`, and names with `token`,
+  `password`, or `secret` in them are dropped, and the undo never sees them.
+- Put letters in front of a long number, as in `pay_1234567890123456`. About one in ten numbers of
+  13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a number like that is in the
+  goal, the job doesn't even start.
+- If a result repeats one of the step's inputs, give it exactly the same value. Otherwise the undo
+  is refused.
+- Return at least one field that isn't dropped. With none left, the job gets stuck.
+
+**4. When the service says no, return `NoEffectConfirmed`,** for example
+`NoEffectConfirmed(reason="card declined")`. If you raise an error instead, the step is sent again.
+
+If the service is only busy, as with a 429 ("too many requests"), add `try_again=True`. Then the same
+step is sent again after a wait, and nothing is undone. Use it only when you are sure that nothing has
+happened. This is on `main`, but not in 0.2.0.
+
+### When something goes wrong
+
+This is what the `main` branch does. It is not released yet, and the [changelog](../CHANGELOG.md) says
+what version 0.2.0 does differently. A step or a question fails when its code raises an error or takes
+longer than 60 seconds.
+
+| What happens | What the job does |
+| --- | --- |
+| A step fails | Sends it once more with the same ID, a second later. If that fails too, or is turned down, calls your `reconcile` |
+| A step returns `OutcomeUnknown`, or `PartialEffectConfirmed` (only part of it happened) | Calls your `reconcile`, without sending the step again |
+| `reconcile` says the step happened | Carries on |
+| `reconcile` says it did not happen | Undoes the finished steps |
+| `reconcile` can't tell, says it is pending, or fails itself | Undoes the finished steps and ends as `human_required`. It doesn't ask again, and nobody can pick the job up, so check that step yourself |
+| The service refuses the step (`NoEffectConfirmed`) | Undoes the finished steps |
+| The service is busy (`NoEffectConfirmed` with `try_again=True`) | Sends the step again for about ten minutes, then undoes the finished steps |
+| A check fails | Asks again for about ten minutes, then undoes the finished steps |
+| A check doesn't return `verified: true` | Undoes the finished steps |
+| The AI can't be reached, picks a step that isn't allowed, or sends bad input | Asks it again for about ten minutes, then undoes the finished steps |
+| The AI says it is finished too early, or runs out of turns or tool calls | Undoes the finished steps |
+| Everything is done and the last check has passed, but the AI doesn't say so | Nothing is undone. The job ends as `succeeded_verified` |
+| The worker crashes or is replaced during a step | The same as a step that fails |
+| The worker crashes or is replaced while the AI is choosing | The next worker asks the AI again |
+| An undo fails | Sends it once more with the same ID, a second later, then calls `reconcile`. If that doesn't confirm the undo, the job waits at `human_required` for a person |
+| The service refuses an undo | The job waits at `human_required` for a person right away |
+| The service is busy when an undo is sent | Sends it again for about ten minutes, then waits for a person |
+
+**"About ten minutes"** means: after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute. That is up
+to 16 calls for one step, and your AI provider may charge for each. When every call runs into its 60
+seconds, it takes about 26 minutes. You can change both numbers on `SagaWorkflowInput`:
+`patience_seconds=600`, where 0 means "ask only once", and `call_timeout_seconds=60`.
+
+**Without a check,** nobody can tell whether the work is complete. So with
+`require_terminal_proof=False`, a job that stops early keeps its work only if every required step is
+done and none of them could be taken again (`max_calls`).
+
+When everything is undone, the job ends as `compensated_verified`. If no step had finished yet, it
+ends as `aborted_clean`, or as `human_required` if the AI failed or a step's result is unknown.
+
+A person who steps in can only confirm that they did the undo by hand. They can't ask for another
+try. Your app reads the job with `query_saga_state` and sends the approval with
+`resolve_human_compensation`, including a reference that starts with `authz_`. If two people answer at
+once, the first answer counts and the second is refused. The code is in
+[When a job waits for a person](operations.md#when-a-job-waits-for-a-person).
 
 ## 5. Pick who chooses the next step
 
-The agent is the planner, not the transaction engine. It sees the goal, the current facts, and only
-the steps allowed right now, and proposes one. The workflow checks that proposal and controls
-execution. You can swap the scripted agent for:
+The agent is the planner, not the transaction engine. It sees the goal, what earlier steps sent and
+got back, and only the steps allowed right now, and proposes one. The workflow checks that proposal
+and runs it. In place of the script, you can use:
 
-- Jev through OpenRouter (the default model route),
-- Jev called directly from TypeSafe,
-- any model through Pydantic AI and OpenRouter.
+- **Jev, through OpenRouter.** This is the default. Jev is a model made by a company called TypeSafe.
+  It picks one answer from a list and says how sure it is. OpenRouter is a paid service that gives you
+  many models with one key.
+- **Jev, directly from TypeSafe,** if you have an account there.
+- **Another model, through Pydantic AI and OpenRouter.** It picks a step and fills in the inputs
+  itself.
 
-All three are in the [agent adapter guide](agent-adapter.md). To try a model-backed agent:
+All three are in the [AI model guide](agent-adapter.md). To set up the default in a clone of this
+repository:
 
 ```bash
 cp .env.example .env
 chmod 600 .env
 # Edit .env and set OPENROUTER_API_KEY to your own key.
-uv sync --extra agent --group dev
+uv sync --extra jev-openrouter --group dev
 ```
 
 `.env` stays local and `.env.example` holds no secrets. The library never reads `.env` itself;
@@ -184,18 +329,20 @@ What it checks:
 - The order completes: reserve inventory -> charge payment -> schedule fulfillment -> verify order.
 - The delivery is refused after payment, so the undo runs newest-first:
   cancel fulfillment -> refund payment -> release inventory.
-- A payment goes through but its reply is lost. The activity reconciles the same operation before
-  the saga continues, so nobody is charged twice.
+- A payment goes through but its reply is lost. The same payment is sent once more. The fake payment
+  service recognizes its ID and doesn't charge again, but that reply is lost too. So the saga
+  reconciles the same operation: it asks the service, hears that the payment went through, and
+  carries on.
 - A refund cannot be proven. The workflow stops at `human_required`;
   stale and unauthorized Updates are rejected, and an authorized Update lets the undo finish.
 
 The readable behavior is in `tests/bdd/features/ecommerce_saga.feature`. To watch any of these
-scenarios live in your browser, run `uv run poe demo <scenario>`
+scenarios live in your browser, run `uv run poe demo-checkout <scenario>`
 (`happy-path`, `business-failure`, `lost-response`, or `compensation-failure`).
 
 ## Next
 
 - [Architecture](ARCHITECTURE.md): the flow, building blocks, and source map.
 - [Temporal safety contract](temporal-safety-contract.md): the exact rules the workflow enforces.
-- [Operations](operations.md): running workers, retries, and human pauses.
+- [Operations](operations.md): running workers, and what to do when a job waits for a person.
 - [Context manifest](context-manifest.md): describing the job to a model in `saga.yaml`.

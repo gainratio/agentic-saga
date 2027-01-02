@@ -1,12 +1,8 @@
-# Ecommerce Agentic Saga
+# Checkout example
 
-## TL;DR
-
-A Saga completes a business transaction across several systems without pretending they share one
-database transaction. Each successful external change records how to reverse it. If a later step
-fails, the Saga compensates the completed changes in reverse order.
-
-This example checks out one order:
+This example checks out one order. Stock, payment, and delivery are three separate systems, so no
+database transaction can cover them all. If a later step fails, the finished ones are undone, last
+one first:
 
 ```text
 reserve stock → charge payment → schedule delivery → verify the order
@@ -14,16 +10,16 @@ reserve stock → charge payment → schedule delivery → verify the order
  release stock ← refund payment ← cancel delivery
 ```
 
-The agent chooses the next forward tool from the goal and current public evidence. Temporal owns
-the durable loop. The Workflow—not the prompt—enforces prerequisites, call budgets, fresh terminal
-proof, stable operation identities, retries, reconciliation, and compensation order.
+The agent picks the next step. Everything else is decided by the Temporal Workflow, which is ordinary
+code: which steps are allowed and how many, the final check, when a step is sent again, how a lost
+reply is looked up, and the order of the undo.
 
 ## Run it
 
 To watch one run live in your browser, with Temporal started for you:
 
 ```bash
-uv run poe demo                 # business-failure; or pass happy-path, lost-response, ...
+uv run poe demo-checkout        # business-failure; or pass happy-path, lost-response, ...
 ```
 
 To run against a Temporal server you start yourself:
@@ -49,9 +45,9 @@ Run all four and open their recorded results together in the Flight Recorder:
 uv run python -m examples.ecommerce.run all --open
 ```
 
-The commands execute real Temporal Workflows using a deterministic `CheckoutAgent` and simulated
-providers. They do not use JEV or call a model. With `--open`, execution finishes before the browser
-opens; only the read-only recorder server remains active until Ctrl+C.
+The commands run real Temporal Workflows with a scripted agent and simulated services. They don't call
+an AI model. With `--open`, all four are finished before the browser opens, and only the page keeps
+running until you press Ctrl+C.
 
 The example CLI is intentionally local-only and connects to `localhost:7233` by default. An
 alternate loopback port is supported:
@@ -62,7 +58,8 @@ uv run python -m examples.ecommerce.run happy-path \
 ```
 
 For Temporal Cloud or another remote service, use the library's typed `TemporalCloudConfig` and
-`connect_cloud_client` helpers shown in the root quickstart; the local connector refuses plaintext
+`connect_cloud_client` helpers shown in
+[the guide](../../docs/integration.md#3-run-temporal-for-real); the local connector refuses plaintext
 remote targets.
 
 The automated acceptance tests need no separately installed server. Temporal's time-skipping test
@@ -74,33 +71,28 @@ uv run pytest tests/bdd/steps/test_ecommerce_saga.py -q
 
 ## What the agent controls
 
-[`saga.yaml`](./saga.yaml) gives the agent only:
+[`saga.yaml`](./saga.yaml) tells the agent:
 
-- the goal and public order context;
-- the four forward tools it may choose;
-- examples of useful forward decisions;
-- fixed turn and tool-call budgets.
+- the goal, with the order, the item, and the price;
+- the steps it may choose from;
+- a few examples of good choices;
+- how many turns and steps it has.
 
-The agent never sees compensation tools as forward choices. It also cannot request compensation or
-human escalation. When forward work fails, the Workflow derives obligations from confirmed receipts
-and executes `cancel_fulfillment → refund_payment → release_inventory`.
+The agent is never offered an undo, and it can't ask for one, or for a person. When the order can't be
+completed, the Workflow undoes the confirmed steps itself: `cancel_fulfillment`, then
+`refund_payment`, then `release_inventory`.
 
-This separation is the point of Agentic Saga: planning is flexible; transaction safety is not.
+## The four stories
 
-## The four executable stories
+1. **Healthy checkout:** every step works, and the last check confirms the order.
+2. **Delivery rejected:** the last check finds that the order was rejected, so the delivery, the
+   payment, and the stock are taken back, last one first.
+3. **Payment reply lost:** the card is charged but the reply is lost, twice, so the Workflow asks the
+   payment service what happened, and the customer is charged once.
+4. **Refund reply lost:** the refund goes through but nobody can confirm it, so the job waits for a
+   person, and goes on only after an approval that is up to date and signed off.
 
-1. **Healthy checkout** — each effect happens once and `verify_order` supplies fresh authoritative
-   proof before success.
-2. **Delivery rejected** — scheduling is a confirmed external change, but authoritative proof says
-   the order was rejected. The Workflow compensates all three prior effects in reverse order.
-3. **Payment reply lost** — the charge commits, both Activity attempts lose their reply, and one
-   reconciliation checks the same stable operation ID. The customer is charged once.
-4. **Refund reply lost** — the refund commits but cannot be proven from the Activity response. The
-   Workflow pauses before releasing stock. A stale decision and an unauthorized decision are
-   rejected; a demo verifier accepts one opaque authorization reference and compensation resumes.
-
-Human involvement is therefore narrow: it resolves an uncertain compensation outcome. Ordinary
-business rejection is handled automatically.
+Only the fourth story needs a person.
 
 ## Files to read
 
@@ -131,13 +123,13 @@ For a ready-made catalog without a running Temporal server, use
 compensation-failure recording deliberately ends at human review; the example runner demonstrates
 the authorized resolution too, so its fresh recording ends with verified compensation.
 
-## Model-backed evaluation
+## With a real model
 
-The deterministic `CheckoutAgent` is the transaction proof: it uses the exact `AgentDriver`
-contract a model uses, without cost or network variability. The optional evaluation modules and
-corpus remain the place to measure model planning quality. A model may choose a poor proposal; the
-same Workflow eligibility, budget, proof, and compensation rules still apply.
+This example uses a scripted agent, `CheckoutAgent`. It plugs in the same way a model does, costs
+nothing, and always picks the same steps. To see how well a real model picks steps,
+[test one](../../docs/agent-adapter.md#test-a-real-model). If it picks badly, the Workflow still
+applies the same rules.
 
-The provider is intentionally an in-memory simulation. Production adapters should call their real
-systems with the supplied stable operation ID, retain idempotency records for the recovery horizon,
-and implement authoritative reconciliation.
+The stock, payment, and delivery services are simulated in memory. In your own app, pass the operation
+ID on to the real service, make sure the service remembers it for as long as a job can take, and write
+a `reconcile` function that asks the service what really happened.

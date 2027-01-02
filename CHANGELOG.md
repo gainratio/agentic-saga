@@ -40,6 +40,10 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **A run can no longer ask for more turns or tool calls than `saga.yaml` allows.** If it does, it
   fails at once, before any step, and the message names both numbers. In 0.2.0 these two limits had
   no effect on it.
+- **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
+  before anything is sent again. In fact the same request is sent once more, with the same ID, and the
+  lookup comes after that. See
+  [When something goes wrong](docs/integration.md#when-something-goes-wrong).
 
 ### Added
 

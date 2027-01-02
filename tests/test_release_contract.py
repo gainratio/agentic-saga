@@ -794,4 +794,4 @@ def test_project_is_mit_licensed_by_sole_author() -> None:
     assert 'license = "MIT"' in pyproject
     assert "Apache" not in pyproject
     assert "license: MIT" in (ROOT / "CITATION.cff").read_text()
-    assert "MIT — see [LICENSE](LICENSE)" in (ROOT / "README.md").read_text()
+    assert "MIT licensed. See [LICENSE](LICENSE)." in (ROOT / "README.md").read_text()
