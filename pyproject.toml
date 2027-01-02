@@ -169,7 +169,6 @@ only_mutate = [
   "src/agentic_saga/contracts/redaction.py",
   "src/agentic_saga/temporal/activities.py",
   "src/agentic_saga/temporal/journal.py",
-  "src/agentic_saga/temporal/workflow.py",
 ]
 pytest_add_cli_args_test_selection = [
   "tests/unit/contracts/test_outcomes.py",

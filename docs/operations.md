@@ -230,8 +230,8 @@ recorded demo make no paid model call.
 - A human pause has no automatic recovery-time objective.
 - Agentic Saga does not meter provider money or enforce account spend. An AI model that doesn't answer
   can be called up to 16 times for one step, or 32 times through Pydantic AI.
-- A service that is busy for long makes a job's history longer: 11 events for each wait, 165 in ten
-  minutes. Temporal allows 51,200 events in one job.
+- A service that is away for long makes a job's history longer: 11 to 17 events for each wait, so up to
+  260 in ten minutes. Temporal allows 51,200 events in one job.
 - The Flight Recorder is loopback-only and not a multi-user operations console.
 - The library does not operate Temporal or secure the host application's Activities.
 

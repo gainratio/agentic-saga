@@ -6,39 +6,71 @@ All notable changes to Agentic Saga are documented here. The format follows
 
 ## [Unreleased]
 
-Runs that were started on 0.2.0 carry on with this version. You do not have to let them finish
-first. Two exceptions:
+The main change: when an answer gets lost, the library asks your `reconcile` what happened before it
+sends anything again, and the run stays open until somebody knows.
+
+Runs that were started on 0.2.0 carry on with this version, and follow its rules from then on. You do
+not have to let them finish first. Three exceptions:
 
 - A question that the agent is being asked at the moment the old worker stops still gets only its
   one try.
 - A run that has not begun yet, and asks for more turns or tool calls than `saga.yaml` allows, now
   fails at the start. 0.2.0 would have run it.
+- A run that is already undoing its other steps because one stayed unclear closes as
+  `human_required`, as in 0.2.0.
 
 Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
 was started by this version. Such a run waits until an updated worker picks it up. Don't let old and
 new workers run side by side for long: a 0.2.0 worker still leaves out part of the receipts of the
 steps it runs, and then a person may have to help with an undo.
 
+### What you have to change
+
+- **Expect runs that wait for a person.** When nobody can tell whether a step happened, the run stays
+  open, and `handle.result()` comes back only after somebody has decided. 0.2.0 closed such a run as
+  `human_required`. So look for runs that wait, and answer them:
+  [When a job waits for a person](docs/operations.md#when-a-job-waits-for-a-person).
+- **`human_required` always means "open, and waiting for a person".** A run that stops before it has
+  done anything now ends as `aborted_clean`. The reason is in the event before the last. So change this
+  line:
+
+  ```python
+  if state.status is SagaStatus.HUMAN_REQUIRED:  # 0.2.0
+  if state.status is SagaStatus.ABORTED_CLEAN:  # Now. See state.events[-2].details["reason_code"].
+  ```
+
+- **Let your sign-off function look at `request.decision`.** A person can now say more than "it
+  happened". For the other decisions `request.receipt` is `None`.
+- **Write adapters as `async def`.** A plain function is refused as soon as you define the tool. 0.2.0
+  took it, let it do its work, and then counted it as failed.
+- **Check `idempotency_retention_seconds` if you set it.** In 0.2.0 it did nothing, and the examples
+  had an invented 24 hours there. Now it lets the library send a request again without asking, if your
+  adapter returns `ReconcileUnsupported`. Take the number from your provider's documentation, or leave
+  it out.
+
 ### Fixed
 
-- **A short problem with the agent no longer undoes good work.** In 0.2.0 the agent was asked only
-  once for each step. One "too many requests", a dropped connection, a wrong argument, a crash or a
-  deploy at that moment, and the finished steps were undone. Now the agent is asked again, with
-  growing waits that add up to ten minutes. A step that only reads something is asked again in the
-  same way. This does not hold yet for a step that changes something: it gets two requests, a second
-  apart, as in 0.2.0. If both fail, or the first fails and the second is told "too many requests",
-  the library asks your `reconcile`. When that finds nothing, a paid order is still refunded.
+- **Nothing is sent again before the provider was asked.** When a step or an undo got no clear answer
+  (an error, a time-out, a killed worker), 0.2.0 sent the same request once more. A provider that does
+  not recognise a repeated ID charged twice, or refunded twice. Now the library asks your `reconcile`
+  first, for about ten minutes if need be, and sends the request again only if it did not happen. "I
+  found nothing" counts only if it is still the answer 60 seconds after the reply got lost. Until then
+  the provider may still be working on it.
+- **No run ends while something is unknown.** When nobody could tell what became of a step, 0.2.0 undid
+  the other steps and closed the run. If the customer had been charged after all, nothing could refund
+  it any more. Now the run stays open, and nothing is undone, until a person has decided.
+- **An undo outlasts a restart of the provider.** 0.2.0 tried an undo twice within a second and then
+  waited for a person. Now it is tried for about ten minutes.
+- **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each step.
+  One "too many requests", a dropped connection, a wrong argument, a crash or a deploy at that moment,
+  and the finished steps were undone. Now it is asked again, with growing waits that add up to ten
+  minutes. The same goes for a step, whether it reads something or changes something.
 - **Work that is finished and checked stays finished.** When every step is done and its proof is
   fresh, the run ends as `succeeded_verified`, even if the agent then goes silent, uses up its turns
   or picks a step that is not allowed. The run's `guard_rejected` event says which of these it was.
   In 0.2.0 a paid order was refunded here. If you work without a proof, the steps stand only when
   none of them could be taken again. One parcel booked where three are allowed may be too few, so it
   is still undone.
-- **A lost answer is looked up, even if the second request is turned down.** When a charge gets no
-  answer, it is sent a second time. In 0.2.0 a "no" to this second request was taken for the whole
-  truth, although the first one may have gone through. The customer was charged, and the run ended
-  as if nothing had happened. Now the library asks your `reconcile` what became of it. The same goes
-  for an undo.
 - **Two people can answer at the same moment.** The first answer counts, the second person is told
   that the run has moved on, and the run carries on. In 0.2.0 both waited in vain and the run was
   stuck. A run that is stuck this way carries on as soon as a worker with this version runs it.
@@ -62,25 +94,24 @@ steps it runs, and then a person may have to help with an undo.
 - **The Flight Recorder shows long jobs.** In 0.2.0 `project_run_trace` raised an error for a small
   job with 30 steps. Now 99 steps work, and so does undoing them.
 - **The live demo does not crash on a busy computer** when Temporal says "no poller seen", and it
-  says what really happens: a script picks the steps, and after a lost answer the same request is
-  sent a second time before the run asks what happened.
-- **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
-  before anything is sent again. In fact the same request is sent once more, with the same ID, and the
-  lookup comes after that. So a provider that does not recognise the ID charges twice, or refunds
-  twice. That also happens when a worker is killed or replaced in the middle of a step. See
+  says who picks the steps: a script, not a model.
+- **The docs now say what happens when something goes wrong,** case by case. See
   [When something goes wrong](docs/integration.md#when-something-goes-wrong).
 
 ### Added
 
+- `HumanCompensationResolution.decision`: what a person says about a step or an undo. `"happened"` is
+  the default and the only thing 0.2.0 knew. New are `"did_not_happen"`, `"try_again"` and
+  `"give_up"`.
+- `ReconcileNoEffectConfirmed(reason=..., final=True)`: how an adapter says "the provider refused it, so
+  it never will happen". That counts at once. Don't use it for "I found nothing".
 - `SagaWorkflowInput.call_timeout_seconds` (default 60): how long one call to the agent or to a tool
   may take. Until now this was always 30 seconds.
 - `SagaWorkflowInput.patience_seconds` (default 600): how long to keep asking when there is no
   answer. `0` means ask only once. That is stricter than 0.2.0, which tried a read twice: with `0`,
   one failed read of the proof undoes a paid order.
 - `NoEffectConfirmed(reason=..., try_again=True)`: how an adapter says "nothing happened, the
-  provider is only busy". The same request is sent again after a wait, and nothing is undone. This
-  is about a first request. When the first one got no answer, "busy" to the second one does not say
-  what became of it, and your `reconcile` is asked (see above).
+  provider is only busy". The same request is sent again after a wait, and nothing is undone.
 
 ### Changed
 
@@ -92,11 +123,13 @@ steps it runs, and then a person may have to help with an undo.
   `elapsed_ms_limit` in `saga.yaml` are divided among the turns. Nobody adds up what a whole run has
   used. In one test, a model that kept answering in plain text used 11,322 output tokens with a
   `token_limit` of 4,000.
-- **A provider that is busy for long makes the run's history longer.** Each wait adds 11 events:
-  165 for one step at the default, about 15,900 if you set the patience to a whole day. Temporal
-  allows 51,200 in one run.
-- **Cancelling a run no longer undoes work that is finished and proven.** If the run is only waiting
-  for the agent's last word, it now ends as `succeeded_verified`.
+- **A provider that is away for long makes the run's history longer.** Each wait adds 11 events, or 17
+  if the step is sent again each time. That is up to about 260 for one step at the default, and about
+  25,000 if you set the patience to a whole day. Temporal allows 51,200 in one run.
+- **Cancelling a run starts no new step.** The library first finds out what became of the step that is
+  on its way, and then undoes the finished steps. If everything was finished and proven already, the
+  run ends as `succeeded_verified`. A run that waits for a person goes on waiting. In 0.2.0 a cancelled
+  run could take its next step, or close while it waited.
 - **A run that is refused because of its limits has used up its `saga_id`.** Start it again under a
   new one.
 - **A late or outdated answer from a person** is refused with the error type `HumanResolutionStale`
@@ -114,18 +147,27 @@ steps it runs, and then a person may have to help with an undo.
   agent reads. It used to be left out.
 - **An event without room for its arguments and receipt** says `"left_out": "too big to show"`. The
   undo step still gets all of it. In 0.2.0 a run got stuck when the two were more than 64 KB.
+- **Some events look different.** `human_required` names the step or undo it is about. The
+  `operation_id` of a question about an undo is that of the undo. An answer that comes again and again
+  is written down once. Only steps that read still have `proof_for_success` and `verified`.
 
 ### Removed
 
+- `ForwardActivityResult`, `CompensationActivityResult` and `ReconciliationActivityRequest`. A step, its
+  undo and the question about either now share `ToolActivityRequest` and `ToolActivityResult`.
+- `record_forward_success`, `project_state`, `can_resolve` and `resolve_unresolved` of
+  `CompensationJournal`.
 - Helpers in `agentic_saga.contracts.outcomes` that nothing uses any more: `normalize_*`, `safe_*`,
   `*_is_safe` and the `SAFE_*` texts. `is_safe_outcome_correlation` stays.
 
 ### Known problems
 
-- **A receipt that is too big counts as an error, although the customer has paid.** As in 0.2.0, the
-  step is sent once more and its undo is never called. A receipt may have 64 KB and 4,096 values in
-  all, 16 KB in one text, 256 entries in one list or object, and 16 levels. Return only what the undo
-  needs.
+- **A receipt that is too big counts as a lost answer, although the customer has paid.** Nothing is sent
+  again, but if your `reconcile` returns the same receipt, a person has to decide. In 0.2.0 the step was
+  sent once more and never undone. A receipt may have 64 KB and 4,096 values in all, 16 KB in one text,
+  256 entries in one list or object, and 16 levels. Return only what the undo needs.
+- **A computer that freezes in the middle of a step and wakes up minutes later** may send that step a
+  second time. A provider that recognises repeated IDs is safe.
 
 ## [0.2.0] - 2026-12-23
 

@@ -40,6 +40,11 @@ async def test_a_run_started_on_an_older_version_still_replays(run: str) -> None
 def test_there_are_stored_runs_to_replay() -> None:
     assert list(_RUNS) == [
         "v0.2.0/answered_by_a_person",
+        "v0.2.0/cancelled_during_a_step",
+        "v0.2.0/cancelled_while_it_waited_for_a_person",
+        "v0.2.0/cancelled_while_the_agent_was_choosing",
+        "v0.2.0/closed_because_a_step_stayed_unclear",
         "v0.2.0/closed_while_a_second_answer_was_checked",
         "v0.2.0/refunded_after_everything_was_done",
+        "v0.2.0/undone_because_nothing_was_found",
     ]

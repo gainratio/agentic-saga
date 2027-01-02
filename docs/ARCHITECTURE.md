@@ -353,18 +353,19 @@ providers.
 | Claim | Backed by |
 | --- | --- |
 | A failed checkout is undone newest-first, each step once | `tests/bdd/features/ecommerce_saga.feature` scenario "A fulfillment rejection reverses completed work" |
-| A lost payment response does not charge twice, if the payment service recognizes a repeated ID | Same feature file, "A lost payment response does not charge twice" |
-| An uncertain refund pauses for an authorized person; stale and unauthorized decisions are rejected | Same feature file, "An uncertain refund pauses for an authorized person" |
+| A lost payment response does not charge twice | `tests/integration/temporal/test_lost_answers.py`, with a service that takes every request for a new one |
+| Neither does a worker that is killed in the middle of a step | Same file, which kills a real worker process |
+| While nobody knows what became of a step or an undo, nothing else is done, and the job stays open | Same file, for a service that can't look anything up, is away, or contradicts itself |
+| An uncertain refund pauses for an authorized person; stale and unauthorized decisions are rejected | The feature file from above, "An uncertain refund pauses for an authorized person" |
 | A crash or a deploy while the AI is choosing doesn't undo a paid order | `tests/integration/temporal/test_hiccups.py`, which kills a real worker process |
-| A job started on 0.2.0 carries on | `tests/integration/temporal/test_stored_histories.py`, which replays three jobs recorded with 0.2.0 |
+| A job started on 0.2.0 carries on | `tests/integration/temporal/test_stored_histories.py`, which replays eight jobs recorded with 0.2.0 |
 | Workflow logic is deterministic and covered | `uv run poe gate`: strict typing, Xenon grade A complexity, and at least 90% branch coverage on the core |
 | The packaged wheel works from a clean commit | `uv run poe release-candidate`; see [PROVENANCE.md](../PROVENANCE.md) |
 
 **Not proven:** that any real payment, stock, or delivery provider is idempotent (the ecommerce
-provider is a simulation, not a production commerce integration); what happens when a worker is
-killed in the middle of a step (no test here does that); the quality of any live model's choices
-(model-quality evidence is not release-correctness evidence, and ordinary tests make no model call);
-and behavior on a production Temporal Service (tests use the time-skipping test server).
+provider is a simulation, not a production commerce integration); the quality of any live model's
+choices (model-quality evidence is not release-correctness evidence, and ordinary tests make no model
+call); and behavior on a production Temporal Service (tests use the time-skipping test server).
 
 ## Limitations and roadmap
 
