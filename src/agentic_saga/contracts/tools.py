@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Annotated, Final, Protocol, TypeGuard, runtime_checkable
@@ -68,6 +69,9 @@ class ReadAdapter[CommandT: BaseModel, ResultT: BaseModel](Protocol):
 class ToolCapabilities(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
+    # For how long the provider recognises an operation id it has seen before. Until then a request
+    # whose answer got lost may be sent again, if the adapter can't look it up. Take the number from
+    # the provider's documentation. ``None`` means that nobody told us, so a person decides.
     idempotency_retention_seconds: int | None = Field(default=None, strict=True, gt=0)
     reconciliation_supported: bool
     cancellation_supported: bool
@@ -119,6 +123,15 @@ def _require_safe_schema(tool_name: str, role: str, model: type[BaseModel]) -> N
     raise InvalidToolSchemaError(f"tool {tool_name!r} {role} schema must configure {requirement}")
 
 
+def _require_async(tool_name: str, adapter: object, *methods: str) -> None:
+    """Refuse a plain function: it would block the Worker and go on when its time is up."""
+    for method in methods:
+        if not inspect.iscoroutinefunction(getattr(adapter, method, None)):
+            raise UnsupportedToolDefinitionError(
+                f"tool {tool_name!r} needs an adapter with an 'async def {method}'"
+            )
+
+
 def _require_unique_names(values: tuple[str, ...], role: str) -> None:
     if any(type(value) is not str or not value for value in values):
         raise InvalidCompensationDependency(f"{role} must contain non-empty names")
@@ -136,6 +149,7 @@ class ReadToolDefinition[CommandT: BaseModel, ResultT: BaseModel]:
 
     def __post_init__(self) -> None:
         _require_description(self.description, "read")
+        _require_async(self.name, self.adapter, "read")
         _require_safe_schema(self.name, "read input", self.input_model)
         _require_safe_schema(self.name, "read result", self.result_model)
 
@@ -156,6 +170,7 @@ class EffectToolDefinition[CommandT: BaseModel]:
 
     def __post_init__(self) -> None:
         _require_description(self.description, "effect")
+        _require_async(self.name, self.adapter, "execute", "reconcile")
         _require_version(self.definition_version, "effect definition version")
         _require_version(self.command_schema_version, "effect command schema version")
         _require_safe_schema(self.name, "effect input", self.input_model)

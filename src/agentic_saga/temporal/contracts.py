@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Self
 
@@ -28,17 +28,24 @@ from agentic_saga.contracts.runtime import SagaGoal, SagaStatus
 
 type _Name = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)]
 type _Reason = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z][a-z0-9_]{0,99}$")]
-type _ActivityOutcome = Literal["succeeded", "unresolved"]
 type _ToolOutcome = Literal["succeeded", "failed", "unresolved"]
 type _ReconciliationOutcome = Literal[
     "confirmed_effect", "confirmed_no_effect", "pending", "conflict", "unsupported"
 ]
 type _UnresolvedReconciliationOutcome = Literal["pending", "conflict", "unsupported"]
 type _CompensationState = Literal["pending", "succeeded", "unresolved"]
+type ResolutionDecision = Literal["happened", "did_not_happen", "try_again", "give_up"]
 type _AuthorizationReference = Annotated[
     str, StringConstraints(strict=True, pattern=r"^authz_[A-Za-z0-9_-]{16,128}$")
 ]
 _IDENTITY_DOMAIN = "agentic-saga:temporal-activity:v1"
+# What an Activity reports and the Workflow acts on.
+PROVIDER_BUSY = "provider_busy"
+PROVIDER_PENDING = "provider_pending"
+REPEAT_IS_SAFE = "provider_recognises_repeats"
+CANNOT_LOOK_UP = "provider_reconciliation_unsupported"
+COMMAND_REJECTED = "command_rejected"
+CONTRACT_MISMATCH = "tool_contract_mismatch"
 
 
 class _Contract(BaseModel):
@@ -145,70 +152,32 @@ class CompensationActivityRequest(_Contract):
         return self
 
 
-class _ActivityResult(_Contract):
-    outcome: _ActivityOutcome
-    receipt: JsonObject | None = None
-    reason_code: _Reason | None = None
-
-    @classmethod
-    def succeeded(cls, receipt: JsonObject) -> Self:
-        return cls(outcome="succeeded", receipt=receipt)
-
-    @classmethod
-    def unresolved(cls, reason_code: str) -> Self:
-        return cls(outcome="unresolved", reason_code=reason_code)
-
-    @model_validator(mode="after")
-    def require_exact_outcome_shape(self) -> Self:
-        success = self.outcome == "succeeded"
-        if success != (self.receipt is not None):
-            raise ValueError("successful activity result requires exactly one receipt")
-        if success == (self.reason_code is not None):
-            raise ValueError("unresolved activity result requires exactly one reason")
-        return self
-
-
-class ForwardActivityResult(_ActivityResult):
-    """Result recorded after a forward Activity attempt."""
-
-
-class ReconciliationActivityRequest(_Contract):
-    """Safe query for a forward or compensation effect."""
-
-    forward_identity: ActivityIdentity
-    tool_name: _Name
-    arguments: JsonObject
-    correlation_id: OperationId
-    declared_kind: Literal["read", "effect"]
-    declared_compensation_tool: _Name | None = None
-    compensation: CompensationActivityRequest | None = None
-
-    @model_validator(mode="after")
-    def require_safe_correlation(self) -> Self:
-        _require_reconciliation_identity(self)
-        _require_safe_reconciliation_correlation(self)
-        _require_reversible_effect(self)
-        return self
-
-
 class ReconciliationActivityResult(_Contract):
     """What the provider says became of one operation, with its receipt as it came."""
 
     outcome: _ReconciliationOutcome
     receipt: JsonObject | None = None
     reason_code: _Reason | None = None
+    final: bool = False
+    check_after: AwareDatetime | None = None
 
     @classmethod
     def confirmed_effect(cls, receipt: JsonObject) -> Self:
         return cls(outcome="confirmed_effect", receipt=receipt)
 
     @classmethod
-    def confirmed_no_effect(cls, reason_code: str) -> Self:
-        return cls(outcome="confirmed_no_effect", reason_code=reason_code)
+    def confirmed_no_effect(cls, reason_code: str, *, final: bool = False) -> Self:
+        return cls(outcome="confirmed_no_effect", reason_code=reason_code, final=final)
 
     @classmethod
-    def unresolved(cls, outcome: _UnresolvedReconciliationOutcome, reason_code: str) -> Self:
-        return cls(outcome=outcome, reason_code=reason_code)
+    def unresolved(
+        cls,
+        outcome: _UnresolvedReconciliationOutcome,
+        reason_code: str,
+        *,
+        check_after: datetime | None = None,
+    ) -> Self:
+        return cls(outcome=outcome, reason_code=reason_code, check_after=check_after)
 
     @model_validator(mode="after")
     def require_exact_outcome_shape(self) -> Self:
@@ -218,10 +187,6 @@ class ReconciliationActivityResult(_Contract):
         if confirmed == (self.reason_code is not None):
             raise ValueError("non-effect reconciliation requires exactly one reason")
         return self
-
-
-class CompensationActivityResult(_ActivityResult):
-    """Result recorded after a compensation Activity attempt."""
 
 
 class CompensationRecord(_Contract):
@@ -361,9 +326,10 @@ class SagaWorkflowInput(_Contract):
     # How long one call to the agent or to a tool may take before it counts as unanswered. Most
     # services give up on a request sooner, and a Worker that died is noticed after this long.
     call_timeout_seconds: int = Field(default=60, strict=True, ge=1, le=3_600)
-    # How long to keep asking when the agent, a read or a busy provider has no answer. It counts
-    # the waits between two tries (1, 2, 4 ... then every 60 seconds), so time without a Worker
-    # is free. Ten minutes outlasts an ordinary restart, deploy or rate limit.
+    # How long to keep trying when there is no answer: from the agent, a read or a busy provider,
+    # or about a step or an undo whose answer got lost. It counts the waits between two tries
+    # (1, 2, 4 ... then every 60 seconds), so time without a Worker is free. Ten minutes outlasts
+    # an ordinary restart, deploy or rate limit.
     patience_seconds: int = Field(default=600, strict=True, ge=0, le=86_400)
 
     @model_validator(mode="after")
@@ -372,6 +338,9 @@ class SagaWorkflowInput(_Contract):
         _require_known_prerequisites(self.tools)
         _require_acyclic_prerequisites(self.tools)
         return self
+
+    def call_limit(self) -> timedelta:
+        return timedelta(seconds=self.call_timeout_seconds)
 
 
 class ToolCallCount(_Contract):
@@ -436,10 +405,16 @@ class AgentDecisionResult(_Contract):
 
 
 class ToolActivityRequest(_Contract):
-    """Wrap exactly one forward or compensation Activity request."""
+    """Wrap exactly one step or undo, to carry it out or to ask what became of it.
+
+    While nobody knows whether it was carried out already, ``unproven_since`` is the time it was
+    first sent.
+    """
 
     forward: ForwardActivityRequest | None = None
     compensation: CompensationActivityRequest | None = None
+    delivery_attempt: int = Field(default=1, strict=True, ge=1)
+    unproven_since: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def require_one_request(self) -> Self:
@@ -447,20 +422,51 @@ class ToolActivityRequest(_Contract):
             raise ValueError("tool activity requires exactly one request")
         return self
 
-    def identity(self) -> ActivityIdentity:
+    def content(self) -> ForwardActivityRequest | CompensationActivityRequest:
         request = self.forward or self.compensation
         if request is None:
             raise ValueError("tool activity request is absent")
-        return request.identity
+        return request
+
+    def identity(self) -> ActivityIdentity:
+        return self.content().identity
 
     def tool_name(self) -> str:
-        request = self.forward or self.compensation
-        if request is None:
-            raise ValueError("tool activity request is absent")
-        return request.tool_name
+        return self.content().tool_name
 
     def is_read(self) -> bool:
         return self.forward is not None and self.forward.declared_kind == "read"
+
+    def is_undo(self) -> bool:
+        return self.compensation is not None
+
+
+class EarlierQuestion(_Contract):
+    """How 0.2.0 asks what became of a step or an undo.
+
+    While workers are updated one by one, an old one asks and a new one has to answer: 0.2.0 asks
+    only once, and then closes the run.
+    """
+
+    forward_identity: ActivityIdentity
+    tool_name: _Name
+    arguments: JsonObject
+    correlation_id: OperationId
+    declared_kind: Literal["read", "effect"]
+    declared_compensation_tool: _Name | None = None
+    compensation: CompensationActivityRequest | None = None
+
+    def as_request(self) -> ToolActivityRequest:
+        if self.compensation is not None:
+            return ToolActivityRequest(compensation=self.compensation)
+        step = ForwardActivityRequest(
+            identity=self.forward_identity,
+            tool_name=self.tool_name,
+            arguments=self.arguments,
+            declared_kind=self.declared_kind,
+            declared_compensation_tool=self.declared_compensation_tool,
+        )
+        return ToolActivityRequest(forward=step)
 
 
 class ToolActivityResult(_Contract):
@@ -493,28 +499,40 @@ class ToolActivityResult(_Contract):
 
 
 class HumanCompensationResolution(_Contract):
-    """Submit an authorized receipt for one unresolved compensation."""
+    """Tell a waiting run what a person found out, or wants, about its unclear step or undo.
+
+    - ``happened``: it did. This one needs a receipt, and the undo of a step gets to see it.
+    - ``did_not_happen``: it did not, so send it again.
+    - ``try_again``: ask the provider again, for as long as before.
+    - ``give_up``: this step did not happen, and don't try it again: undo the finished steps. An
+      undo can't be given up, because the step it undoes did happen.
+
+    Before the library acts on ``did_not_happen`` or ``give_up`` it asks the provider one last time.
+    If the provider says that it happened, or that it is still in progress, that counts.
+    """
 
     operation_id: OperationId
     based_on_event_seq: int = Field(strict=True, ge=1)
     authorization_reference: _AuthorizationReference
-    receipt: JsonObject
+    decision: ResolutionDecision = "happened"
+    receipt: JsonObject | None = None
 
     @model_validator(mode="after")
     def require_receipt(self) -> Self:
-        if not self.receipt:
-            raise ValueError("human resolution requires a receipt")
+        if (self.decision == "happened") != bool(self.receipt):
+            raise ValueError("human resolution requires a receipt for 'happened', and only then")
         return self
 
 
 class HumanResolutionVerificationRequest(_Contract):
-    """Ask application-owned code to verify a human compensation decision."""
+    """Ask application-owned code whether this person may decide this, in this way."""
 
     saga_id: SagaId
     operation_id: OperationId
     based_on_event_seq: int = Field(strict=True, ge=1)
     authorization_reference: _AuthorizationReference
-    receipt: JsonObject
+    decision: ResolutionDecision = "happened"
+    receipt: JsonObject | None = None
 
 
 class HumanResolutionVerificationResult(_Contract):
@@ -543,29 +561,6 @@ class HumanResolutionVerificationResult(_Contract):
         if self.verified != trusted or self.verified == (self.reason_code is not None):
             raise ValueError("verified result requires exact trusted authorization evidence")
         return self
-
-
-def _require_reconciliation_identity(request: ReconciliationActivityRequest) -> None:
-    if request.forward_identity.direction is not Direction.FORWARD:
-        raise ValueError("reconciliation requires a forward identity")
-
-
-def _require_safe_reconciliation_correlation(request: ReconciliationActivityRequest) -> None:
-    identity = request.compensation.identity if request.compensation else request.forward_identity
-    if request.correlation_id != identity.operation_id:
-        raise ValueError("reconciliation requires exact safe correlation")
-
-
-def _require_reversible_effect(request: ReconciliationActivityRequest) -> None:
-    if request.compensation is not None:
-        if request.compensation.compensates_operation_id != request.forward_identity.operation_id:
-            raise ValueError("compensation reconciliation requires its causal forward operation")
-        return
-    reversible = (
-        request.declared_kind == "effect" and request.declared_compensation_tool is not None
-    )
-    if not reversible:
-        raise ValueError("reconciliation requires a declared reversible effect")
 
 
 def _require_tool_compensation(tool: WorkflowTool) -> None:

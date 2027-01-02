@@ -54,7 +54,7 @@ Three pieces, three jobs:
   know into the `criteria` of each choice.
 
 Jev does not decide how to undo. If the job cannot be proven done, the workflow undoes the finished
-steps newest-first on its own, and waits for a person only when an undo cannot be confirmed.
+steps newest-first on its own, and waits for a person when it cannot find out what happened.
 
 Jev runs inside the `agentic_saga.decide` Temporal Activity, never inside the workflow code.
 Temporal writes the answer down. When the workflow replays after a crash or a deploy, it reads that
@@ -251,8 +251,8 @@ Only the workflow may:
 
 - refuse a pick that is out of date or not allowed;
 - give each step the ID by which a service recognizes a repeated request;
-- run a step, and send a failed one once more;
-- find out what happened when a reply is lost, before the job goes on;
+- run a step;
+- find out what happened when a reply is lost, before anything is sent again;
 - remember what has to be undone, and undo it, last step first;
 - wait for a person, and accept an approval after your sign-off function has checked it;
 - say how the job ended.

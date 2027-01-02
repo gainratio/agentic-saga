@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-from typing import Self
+from typing import Self, cast
 
 from pydantic import BaseModel, ConfigDict
 
 from agentic_saga.contracts.common import Direction, JsonObject
-from agentic_saga.contracts.runtime import SagaStatus
 from agentic_saga.temporal.contracts import (
     ActivityIdentity,
     CompensationActivityRequest,
-    CompensationActivityResult,
     CompensationRecord,
     ForwardActivityRequest,
-    ForwardActivityResult,
-    WorkflowState,
+    ToolActivityResult,
 )
 
 
@@ -23,92 +20,32 @@ class CompensationJournal(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     entries: tuple[CompensationRecord, ...] = ()
-    human_required_reason: str | None = None
 
-    def record_forward(
-        self,
-        *,
-        request: ForwardActivityRequest,
-        result: ForwardActivityResult,
-        compensation_tool: str,
-        compensation_arguments: JsonObject,
-    ) -> Self:
-        if result.outcome != "succeeded":
-            return self
-        return self.record_forward_success(
-            request=request,
-            result=result,
-            compensation_tool=compensation_tool,
-            compensation_arguments=compensation_arguments,
-        )
-
-    def record_forward_success(
-        self,
-        *,
-        request: ForwardActivityRequest,
-        result: ForwardActivityResult,
-        compensation_tool: str,
-        compensation_arguments: JsonObject,
-    ) -> Self:
-        if result.receipt is None:
-            raise ValueError("successful forward activity requires a receipt")
+    def record_forward(self, request: ForwardActivityRequest, receipt: JsonObject) -> Self:
+        """Add a step that happened. Its undo gets the receipt."""
         if self._contains(request.identity.operation_id):
             return self
-        entry = _record(request, result.receipt, compensation_tool, compensation_arguments)
-        return self.model_copy(update={"entries": (*self.entries, entry)})
+        return self.model_copy(update={"entries": (*self.entries, _record(request, receipt))})
 
     def next_request(self) -> CompensationActivityRequest | None:
-        if self.human_required_reason is not None:
-            return None
-        entry = next((item for item in reversed(self.entries) if item.state == "pending"), None)
+        """Return the undo of the newest step that is not undone yet."""
+        entry = next((item for item in reversed(self.entries) if item.state != "succeeded"), None)
         return None if entry is None else _request(entry)
 
     def record_compensation(
-        self,
-        request: CompensationActivityRequest,
-        result: CompensationActivityResult,
+        self, request: CompensationActivityRequest, result: ToolActivityResult
     ) -> Self:
-        expected = self.next_request()
-        if request != expected:
+        """Write down what became of that undo: it is done, or a person has to look at it."""
+        if request != self.next_request():
             raise ValueError("compensation result is not for the current reverse frontier")
         entries = tuple(_updated(item, request, result) for item in self.entries)
-        reason = result.reason_code if result.outcome == "unresolved" else None
-        return self.model_copy(update={"entries": entries, "human_required_reason": reason})
-
-    def project_state(self, state: WorkflowState) -> WorkflowState:
-        if self.human_required_reason is not None:
-            return state.model_copy(
-                update={
-                    "status": SagaStatus.HUMAN_REQUIRED,
-                    "human_required_reason": self.human_required_reason,
-                }
-            )
-        if self.entries and all(item.state == "succeeded" for item in self.entries):
-            return state.model_copy(update={"status": SagaStatus.COMPENSATED_VERIFIED})
-        return state
-
-    def can_resolve(self, operation_id: str) -> bool:
-        return any(
-            item.state == "unresolved" and item.compensation_identity.operation_id == operation_id
-            for item in self.entries
-        )
-
-    def resolve_unresolved(self, operation_id: str, receipt: JsonObject) -> Self:
-        if not self.can_resolve(operation_id):
-            raise ValueError("human resolution does not match unresolved compensation")
-        entries = tuple(_human_resolved(item, operation_id, receipt) for item in self.entries)
-        return self.model_copy(update={"entries": entries, "human_required_reason": None})
+        return self.model_copy(update={"entries": entries})
 
     def _contains(self, operation_id: str) -> bool:
         return any(item.forward_identity.operation_id == operation_id for item in self.entries)
 
 
-def _record(
-    request: ForwardActivityRequest,
-    receipt: JsonObject,
-    compensation_tool: str,
-    compensation_arguments: JsonObject,
-) -> CompensationRecord:
+def _record(request: ForwardActivityRequest, receipt: JsonObject) -> CompensationRecord:
     identity = request.identity
     compensation = ActivityIdentity.create(
         identity.saga_id,
@@ -119,8 +56,8 @@ def _record(
     return CompensationRecord(
         forward_identity=identity,
         compensation_identity=compensation,
-        compensation_tool=compensation_tool,
-        compensation_arguments=compensation_arguments,
+        compensation_tool=cast(str, request.declared_compensation_tool),
+        compensation_arguments=request.arguments,
         forward_receipt=receipt,
     )
 
@@ -136,30 +73,14 @@ def _request(record: CompensationRecord) -> CompensationActivityRequest:
 
 
 def _updated(
-    record: CompensationRecord,
-    request: CompensationActivityRequest,
-    result: CompensationActivityResult,
+    record: CompensationRecord, request: CompensationActivityRequest, result: ToolActivityResult
 ) -> CompensationRecord:
     if record.compensation_identity != request.identity:
         return record
-    if result.outcome == "succeeded":
-        return record.model_copy(
-            update={"state": "succeeded", "compensation_receipt": result.receipt}
-        )
-    return record.model_copy(
-        update={"state": "unresolved", "unresolved_reason": result.reason_code}
-    )
-
-
-def _human_resolved(
-    record: CompensationRecord, operation_id: str, receipt: JsonObject
-) -> CompensationRecord:
-    if record.compensation_identity.operation_id != operation_id:
-        return record
     return record.model_copy(
         update={
-            "state": "succeeded",
-            "compensation_receipt": receipt,
-            "unresolved_reason": None,
+            "state": "succeeded" if result.outcome == "succeeded" else "unresolved",
+            "compensation_receipt": result.receipt,
+            "unresolved_reason": result.reason_code,
         }
     )

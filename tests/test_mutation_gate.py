@@ -1,3 +1,6 @@
+from functools import reduce
+from importlib import import_module
+
 from scripts.run_mutation_gate import _PATTERNS, _MutationStats, _passed, _summary
 
 
@@ -29,6 +32,17 @@ def test_mutation_scope_targets_temporal_safety_code() -> None:
     assert "agentic_saga.contracts.redaction" in selected
     assert "agentic_saga.kernel" not in selected
     assert "agentic_saga.storage" not in selected
+
+
+def _code(pattern: str) -> object:
+    """Find the function or method whose broken variants a pattern picks."""
+    module, name = pattern.removesuffix("__mutmut_*").rsplit(".", 1)
+    path = name.split("ǁ")[1:] or [name.removeprefix("x_")]
+    return reduce(getattr, path, import_module(module))
+
+
+def test_every_pattern_names_code_that_is_there() -> None:
+    assert all(callable(_code(pattern)) for pattern in _PATTERNS)
 
 
 def test_summary_is_actionable() -> None:

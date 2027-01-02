@@ -197,7 +197,6 @@ def _effect_definition(
 def _capabilities(compensation: str | None) -> ToolCapabilities:
     reversibility = Reversibility.SEMANTIC if compensation else Reversibility.IRREVERSIBLE
     return ToolCapabilities(
-        idempotency_retention_seconds=86_400,
         reconciliation_supported=True,
         cancellation_supported=False,
         fencing_supported=True,

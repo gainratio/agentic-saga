@@ -7,7 +7,9 @@ from typing import TypeAliasType, get_args
 from agentic_saga import SagaWorkflowInput, temporal
 from agentic_saga.contracts import common
 from agentic_saga.contracts.outcomes import EffectOutcome, ReconciliationOutcome
-from agentic_saga.temporal import workflow
+from agentic_saga.temporal import delivery
+from agentic_saga.temporal.contracts import ResolutionDecision
+from agentic_saga.temporal.patience import growing_waits
 
 ROOT = Path(__file__).parents[1]
 PUBLIC_RELEASE_DOCS = (
@@ -125,9 +127,9 @@ def test_temporal_safety_contract_maps_claims_to_existing_evidence() -> None:
 def test_operations_freezes_delivery_and_human_resolution_boundaries() -> None:
     operations = _normalized("docs/operations.md")
     required = (
-        "Activities execute at least once",
+        "runs at most once for each request",
         "stable idempotency key",
-        "sends the same request once more with the same operation ID",
+        "asks the adapter's `reconcile` before it sends anything again",
         "automatically compensates confirmed effects in reverse dependency order",
         "A Query returns a read-only",
         "A validated Update binds the decision",
@@ -135,22 +137,28 @@ def test_operations_freezes_delivery_and_human_resolution_boundaries() -> None:
     assert all(value in operations for value in required)
 
 
+def test_operations_names_every_decision_a_person_can_make() -> None:
+    operations = _read("docs/operations.md")
+    decisions = get_args(ResolutionDecision.__value__)
+
+    assert len(decisions) == 4
+    assert [name for name in decisions if f'`"{name}"`' not in operations] == []
+
+
 def test_docs_promise_the_retries_and_the_time_limit_the_workflow_uses() -> None:
     settings = SagaWorkflowInput.model_fields
-    assert workflow._TOOL_RETRY.maximum_attempts == 2
-    assert workflow._TOOL_RETRY.initial_interval.total_seconds() == 1
     assert settings["call_timeout_seconds"].default == 60
     assert settings["patience_seconds"].default == 600
-    assert list(workflow._growing_waits(600)) == [1, 2, 4, 8, 16, 32, *[60] * 9]
+    assert list(growing_waits(600)) == [1, 2, 4, 8, 16, 32, *[60] * 9]
+    assert delivery._STILL_AT_WORK_SECONDS == 60
 
     readme = _normalized("README.md")
     guide = _normalized("docs/integration.md")
-    assert "the same request is sent once more, with the same ID" in readme
+    assert "asks the service what happened before it sends the step again" in readme
     assert "If the AI doesn't answer, it is asked again for ten minutes" in readme
     assert "That can be 16 paid calls" in readme
     assert "It can't run a step longer than 60 seconds" in readme
-    # Once in the row about a step, once in the row about an undo.
-    assert guide.count("Sends it once more with the same ID, a second later") == 2
+    assert "believed only when it is still the answer 60 seconds after the reply got lost" in guide
     assert "after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute" in guide
     assert "up to 16 calls for one step" in guide
     assert "takes longer than 60 seconds" in guide

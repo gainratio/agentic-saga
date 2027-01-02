@@ -91,13 +91,24 @@ class ReconcileEffectConfirmed(BaseModel):
 
 
 class ReconcileNoEffectConfirmed(BaseModel):
+    """Say that it did not happen. The same request is then sent again.
+
+    "I found nothing" is believed once it is still the answer a minute after the step's own answer
+    got lost: until then the provider may be at work on the request. ``final=True`` says that it
+    never will happen, for example because the provider lists the request as refused. That counts at
+    once, so never use it for "I found nothing".
+    """
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["reconcile_no_effect_confirmed"] = "reconcile_no_effect_confirmed"
     reason: _BoundedText
+    final: bool = False
 
 
 class ReconcilePending(BaseModel):
+    """Say that the provider is still at work on it. It is asked again after ``check_after``."""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["reconcile_pending"] = "reconcile_pending"
@@ -113,6 +124,8 @@ class ReconcilePending(BaseModel):
 
 
 class ReconcileConflict(BaseModel):
+    """Say that the provider contradicts itself. It is asked again, and then a person decides."""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["reconcile_conflict"] = "reconcile_conflict"
@@ -120,6 +133,12 @@ class ReconcileConflict(BaseModel):
 
 
 class ReconcileUnsupported(BaseModel):
+    """Say that this provider can't look anything up.
+
+    The request is only sent again if ``idempotency_retention_seconds`` says that the provider
+    recognises it. Otherwise a person decides.
+    """
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["reconcile_unsupported"] = "reconcile_unsupported"

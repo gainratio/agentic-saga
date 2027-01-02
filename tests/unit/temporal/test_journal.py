@@ -3,13 +3,11 @@ from __future__ import annotations
 import pytest
 
 from agentic_saga.contracts.common import Direction
-from agentic_saga.contracts.runtime import SagaStatus
 from agentic_saga.temporal.contracts import (
     ActivityIdentity,
-    CompensationActivityResult,
+    CompensationActivityRequest,
     ForwardActivityRequest,
-    ForwardActivityResult,
-    WorkflowState,
+    ToolActivityResult,
 )
 from agentic_saga.temporal.journal import CompensationJournal
 
@@ -32,169 +30,62 @@ def _forward(index: int) -> ForwardActivityRequest:
     )
 
 
-def _record(journal: CompensationJournal, index: int) -> CompensationJournal:
-    return journal.record_forward_success(
-        request=_forward(index),
-        result=ForwardActivityResult.succeeded({"receipt": index}),
-        compensation_tool=f"undo_{index}",
-        compensation_arguments={"index": index},
-    )
+def _journal_of(*indexes: int) -> CompensationJournal:
+    journal = CompensationJournal()
+    for index in indexes:
+        journal = journal.record_forward(_forward(index), {"receipt": index})
+    return journal
+
+
+def _next(journal: CompensationJournal) -> CompensationActivityRequest:
+    request = journal.next_request()
+    assert request is not None
+    return request
 
 
 def test_journal_unwinds_successful_receipts_in_reverse_order() -> None:
-    journal = _record(_record(_record(CompensationJournal(), 1), 2), 3)
+    journal = _journal_of(1, 2, 3)
+    undone = []
 
-    first = journal.next_request()
-    assert first is not None and first.tool_name == "undo_3"
-    journal = journal.record_compensation(first, CompensationActivityResult.succeeded({"ok": 3}))
-    second = journal.next_request()
-    assert second is not None and second.tool_name == "undo_2"
-    journal = journal.record_compensation(second, CompensationActivityResult.succeeded({"ok": 2}))
-    third = journal.next_request()
-    assert third is not None and third.tool_name == "undo_1"
+    while (request := journal.next_request()) is not None:
+        undone.append((request.tool_name, request.arguments, request.forward_receipt))
+        journal = journal.record_compensation(request, ToolActivityResult.succeeded({"ok": True}))
 
-
-def test_journal_does_not_record_an_unsuccessful_forward_result() -> None:
-    journal = CompensationJournal()
-    result = ForwardActivityResult.unresolved("provider_timeout")
-
-    updated = journal.record_forward(
-        request=_forward(1),
-        result=result,
-        compensation_tool="undo_1",
-        compensation_arguments={"index": 1},
-    )
-
-    assert updated == journal
-    assert updated.next_request() is None
-
-
-def test_journal_records_a_success_through_the_general_entrypoint() -> None:
-    result = ForwardActivityResult.succeeded({"receipt": 1})
-
-    updated = CompensationJournal().record_forward(
-        request=_forward(1),
-        result=result,
-        compensation_tool="undo_1",
-        compensation_arguments={"index": 1},
-    )
-
-    assert len(updated.entries) == 1
-
-
-def test_success_helper_rejects_a_constructed_result_without_receipt() -> None:
-    invalid = ForwardActivityResult.model_construct(
-        outcome="succeeded", receipt=None, reason_code=None
-    )
-
-    try:
-        CompensationJournal().record_forward_success(
-            request=_forward(1),
-            result=invalid,
-            compensation_tool="undo_1",
-            compensation_arguments={"index": 1},
-        )
-    except ValueError as error:
-        assert str(error) == "successful forward activity requires a receipt"
-    else:
-        raise AssertionError("receipt-free success was accepted")
+    assert undone == [
+        ("undo_3", {"index": 3}, {"receipt": 3}),
+        ("undo_2", {"index": 2}, {"receipt": 2}),
+        ("undo_1", {"index": 1}, {"receipt": 1}),
+    ]
 
 
 def test_recording_the_same_forward_operation_is_idempotent() -> None:
-    journal = _record(CompensationJournal(), 1)
-
-    repeated = _record(journal, 1)
-
-    assert repeated == journal
+    assert _journal_of(1, 1) == _journal_of(1)
 
 
 def test_journal_rejects_out_of_order_compensation_result() -> None:
-    journal = _record(_record(CompensationJournal(), 1), 2)
-    current = journal.next_request()
-    assert current is not None
-    stale = current.model_copy(update={"tool_name": "undo_1"})
+    journal = _journal_of(1, 2)
+    stale = _next(journal).model_copy(update={"tool_name": "undo_1"})
 
-    try:
-        journal.record_compensation(stale, CompensationActivityResult.succeeded({"ok": 1}))
-    except ValueError as error:
-        assert str(error) == "compensation result is not for the current reverse frontier"
-    else:
-        raise AssertionError("out-of-order result was accepted")
+    with pytest.raises(ValueError, match="not for the current reverse frontier"):
+        journal.record_compensation(stale, ToolActivityResult.succeeded({"ok": 1}))
 
 
-def test_unresolved_compensation_requires_human_and_stops_unwind() -> None:
-    journal = _record(_record(CompensationJournal(), 1), 2)
-    request = journal.next_request()
-    assert request is not None
+def test_an_unclear_undo_stays_next_until_it_is_done() -> None:
+    journal = _journal_of(1, 2)
+    request = _next(journal)
 
-    updated = journal.record_compensation(
-        request,
-        CompensationActivityResult.unresolved("outcome_unknown"),
+    unclear = journal.record_compensation(request, ToolActivityResult.unresolved("no_answer"))
+    done = unclear.record_compensation(request, ToolActivityResult.succeeded({"ok": 2}))
+
+    assert unclear.next_request() == request
+    assert [(entry.state, entry.unresolved_reason) for entry in unclear.entries] == [
+        ("pending", None),
+        ("unresolved", "no_answer"),
+    ]
+    assert _next(done).tool_name == "undo_1"
+    last = done.entries[-1]
+    assert (last.state, last.compensation_receipt, last.unresolved_reason) == (
+        "succeeded",
+        {"ok": 2},
+        None,
     )
-
-    assert updated.human_required_reason == "outcome_unknown"
-    assert updated.next_request() is None
-
-
-def test_human_resolution_rejects_an_operation_that_is_not_unresolved() -> None:
-    journal = _record(CompensationJournal(), 1)
-    request = journal.next_request()
-    assert request is not None
-    unresolved = journal.record_compensation(
-        request,
-        CompensationActivityResult.unresolved("outcome_unknown"),
-    )
-
-    with pytest.raises(ValueError, match="does not match unresolved compensation"):
-        unresolved.resolve_unresolved("op_" + "f" * 64, {"confirmed": True})
-
-
-def test_journal_projects_human_required_workflow_state() -> None:
-    journal = _record(CompensationJournal(), 1)
-    request = journal.next_request()
-    assert request is not None
-    journal = journal.record_compensation(
-        request,
-        CompensationActivityResult.unresolved("receipt_unavailable"),
-    )
-    state = WorkflowState(
-        saga_id=SAGA_ID,
-        status=SagaStatus.COMPENSATING,
-        events=(),
-        compensations=journal.entries,
-    )
-
-    projected = journal.project_state(state)
-
-    assert projected.status is SagaStatus.HUMAN_REQUIRED
-    assert projected.human_required_reason == "receipt_unavailable"
-
-
-def test_completed_journal_projects_compensated_state() -> None:
-    journal = _record(CompensationJournal(), 1)
-    request = journal.next_request()
-    assert request is not None
-    journal = journal.record_compensation(request, CompensationActivityResult.succeeded({"ok": 1}))
-    state = WorkflowState(
-        saga_id=SAGA_ID,
-        status=SagaStatus.COMPENSATING,
-        events=(),
-        compensations=journal.entries,
-    )
-
-    projected = journal.project_state(state)
-
-    assert projected.status is SagaStatus.COMPENSATED_VERIFIED
-    assert projected.human_required_reason is None
-
-
-def test_pending_journal_keeps_compensating_state() -> None:
-    journal = _record(CompensationJournal(), 1)
-    state = WorkflowState(
-        saga_id=SAGA_ID,
-        status=SagaStatus.COMPENSATING,
-        events=(),
-        compensations=journal.entries,
-    )
-
-    assert journal.project_state(state) == state

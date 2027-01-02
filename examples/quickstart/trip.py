@@ -166,8 +166,8 @@ def first_offered(available_tools: Sequence[ToolDescriptor]) -> str | None:
     return next((name for name in PLAN if name in offered), None)
 
 
-# build_worker requires a hook that checks a human's sign-off on an undo that failed.
-# No undo fails in this example, so it is never called; it refuses if it ever is.
+# build_worker requires a hook that checks a person's decision on a step or an undo that got stuck.
+# Nothing gets stuck in this example, so it is never called; it refuses if it ever is.
 @activity.defn(name=HUMAN_RESOLUTION_ACTIVITY)
 async def no_human_operator(
     request: HumanResolutionVerificationRequest,

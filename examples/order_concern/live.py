@@ -67,7 +67,7 @@ _STORIES: Final[dict[ConcernScenario, str]] = {
         "original parcel is confirmed stopped at the depot, so the express replacement ships"
     ),
     ConcernScenario.LOST_RESPONSE: (
-        "the credit gets no reply, not even on a second try, so the run asks if it went through"
+        "the credit gets no reply, so the run asks if it went through instead of crediting twice"
     ),
     ConcernScenario.COMPENSATION_FAILURE: (
         "the credit reversal reply is lost, so the workflow pauses for a support lead"

@@ -120,7 +120,9 @@ def saga_workflow_runner() -> SandboxedWorkflowRunner:
         "agentic_saga.contracts.redaction",
         "agentic_saga.contracts.runtime",
         "agentic_saga.temporal.contracts",
+        "agentic_saga.temporal.delivery",
         "agentic_saga.temporal.journal",
+        "agentic_saga.temporal.patience",
         "ruamel",
     )
     return SandboxedWorkflowRunner(restrictions=restrictions)

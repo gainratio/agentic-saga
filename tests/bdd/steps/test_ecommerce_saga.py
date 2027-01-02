@@ -100,8 +100,8 @@ def assert_compensated_once(ecommerce_world: EcommerceWorld) -> None:
 
 @then(
     parsers.parse(
-        'provider "{tool}" reports {executes:d} executions, {effects:d} effects, '
-        "and {reconciliations:d} reconciliations"
+        'provider "{tool}" reports {executes:d} execution, {effects:d} effect, '
+        "and {reconciliations:d} reconciliation"
     )
 )
 def assert_provider_counts(
@@ -121,7 +121,7 @@ def assert_provider_counts(
 
 @then(
     parsers.parse(
-        "payment has {executes:d} execution attempts, {effects:d} effect, "
+        "payment has {executes:d} execution attempt, {effects:d} effect, "
         "and {reconciliations:d} reconciliation"
     )
 )

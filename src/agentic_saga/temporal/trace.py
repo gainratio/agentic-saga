@@ -97,12 +97,8 @@ def _tool_outcome_kind(event: WorkflowEvent) -> str:
 
 
 def _reconciliation_kind(event: WorkflowEvent) -> str:
-    outcome = _text_detail(event, "outcome")
-    if outcome == "confirmed_effect":
-        return "reconcile_effect_confirmed"
-    if outcome == "confirmed_no_effect":
-        return "reconcile_no_effect_confirmed"
-    return outcome or "reconcile_pending"
+    outcome = _text_detail(event, "outcome") or "pending"
+    return f"reconcile_{_CONFIRMED_KINDS.get(outcome, outcome)}"
 
 
 def _outcome_payload(
@@ -295,6 +291,11 @@ _EVENT_TYPES = {
     "human_resolved": "human_resolved",
     "reconciliation_result": "reconciliation_recorded",
     "started": "saga_started",
+}
+
+_CONFIRMED_KINDS = {
+    "confirmed_effect": "effect_confirmed",
+    "confirmed_no_effect": "no_effect_confirmed",
 }
 
 _AUTHORITY_BY_KIND = {

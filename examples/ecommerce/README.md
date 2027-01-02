@@ -87,8 +87,8 @@ completed, the Workflow undoes the confirmed steps itself: `cancel_fulfillment`,
 1. **Healthy checkout:** every step works, and the last check confirms the order.
 2. **Delivery rejected:** the last check finds that the order was rejected, so the delivery, the
    payment, and the stock are taken back, last one first.
-3. **Payment reply lost:** the card is charged but the reply is lost, twice, so the Workflow asks the
-   payment service what happened, and the customer is charged once.
+3. **Payment reply lost:** the card is charged but the reply is lost. The Workflow asks the payment
+   service what happened instead of charging again.
 4. **Refund reply lost:** the refund goes through but nobody can confirm it, so the job waits for a
    person, and goes on only after an approval that is up to date and signed off.
 

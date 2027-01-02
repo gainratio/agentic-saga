@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field
 _REDACTION = "agentic_saga.contracts.redaction"
 _ACTIVITIES = "agentic_saga.temporal.activities"
 _JOURNAL = "agentic_saga.temporal.journal"
-_WORKFLOW = "agentic_saga.temporal.workflow"
 _MINIMUM_SCORE = 0.85
 _MINIMUM_MUTANTS = 100
 _MAXIMUM_MUTANTS = 400
@@ -19,14 +18,17 @@ _PATTERNS = (
     f"{_REDACTION}.x__secret_boundary__mutmut_*",
     f"{_REDACTION}.x__is_secret_reference_key__mutmut_*",
     f"{_ACTIVITIES}.x__undo_command__mutmut_*",
+    f"{_ACTIVITIES}.x__by_field__mutmut_*",
+    f"{_ACTIVITIES}.x__reread__mutmut_*",
+    f"{_ACTIVITIES}.x__in_other_words__mutmut_*",
+    f"{_ACTIVITIES}.x__is_in_doubt__mutmut_*",
+    f"{_ACTIVITIES}.x__repeat_is_safe__mutmut_*",
     f"{_ACTIVITIES}.x__tool_result__mutmut_*",
     f"{_ACTIVITIES}.x__reconciliation_result__mutmut_*",
-    f"{_JOURNAL}.xǁCompensationJournalǁrecord_forward_success__mutmut_*",
+    f"{_JOURNAL}.xǁCompensationJournalǁrecord_forward__mutmut_*",
     f"{_JOURNAL}.xǁCompensationJournalǁnext_request__mutmut_*",
     f"{_JOURNAL}.xǁCompensationJournalǁrecord_compensation__mutmut_*",
-    f"{_JOURNAL}.xǁCompensationJournalǁresolve_unresolved__mutmut_*",
-    f"{_WORKFLOW}.x_creates_obligation__mutmut_*",
-    f"{_WORKFLOW}.x_reconciled_tool_result__mutmut_*",
+    f"{_JOURNAL}.x__updated__mutmut_*",
 )
 
 

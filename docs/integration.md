@@ -133,8 +133,8 @@ A few rules the example follows that are easy to miss:
   order twice, for as long as it keeps the finished job. It refuses an order that was undone too. To
   try that one again, include an attempt number, for example by hashing `f"{order_id}-2"`. `trip.py`
   uses a random ID because it books nothing.
-- **`build_worker` needs a sign-off activity,** the function that decides whether a person may approve
-  something. You need one even if no undo in your app can fail. `trip.py` has one that always refuses.
+- **`build_worker` needs a sign-off activity,** the function that says whether this person may decide
+  about a step or an undo that got stuck. You always need one. `trip.py` has one that always refuses.
   The demo has a working one: `verify_support_lead_resolution` in
   [`examples/order_concern/demo.py`](../examples/order_concern/demo.py).
 
@@ -207,23 +207,37 @@ The fake adapters in `trip.py` always succeed. Real ones need four things. The e
 shows 1, 2, and 4, in [`examples/ecommerce/provider.py`](../examples/ecommerce/provider.py).
 
 **1. Send the step's ID with every request.** It is `context.operation_id`. Payment services call
-this an idempotency key. The same step can be sent twice, always with the same ID, and the service
-must recognize the second one. If yours ignores the ID, a customer can be charged twice.
+this an idempotency key. A step that has to be sent again keeps its ID, and a service that recognizes
+the ID does the work only once. With any other service you depend on your `reconcile` (see 2), and one
+risk stays: a computer that freezes during a step and wakes up minutes later may send that step a
+second time.
 
-**2. Write a real `reconcile`.** The library calls it when it can't tell whether a step happened.
-Look the step up by its ID and return one of these:
+**2. Write a real `reconcile`.** Sometimes no clear answer comes back: your code raises an error or
+takes too long, or the worker is killed. Then the library calls `reconcile` before it sends anything
+again. Look the step up by its ID and return one of these:
 
-- `ReconcileEffectConfirmed`: it happened. Include the result.
-- `ReconcileNoEffectConfirmed`: it did not happen. Only say this when you are sure. If the request
-  may still be on its way, the customer could be charged after the job has ended.
-- `ReconcilePending`: it is still being worked on.
-- `ReconcileConflict` or `ReconcileUnsupported`: you can't tell.
+- `ReconcileEffectConfirmed`: it happened. Include the result, and the job goes on.
+- `ReconcileNoEffectConfirmed`: you found nothing. The service may still be working on the request,
+  so this is believed only when it is still the answer 60 seconds after the reply got lost. Then the
+  step is sent again. Add `final=True` if the service says that it refused the request, so that it
+  can never happen. That counts at once, so don't use it for "I found nothing".
+- `ReconcilePending`: it is still being worked on. You are asked again after `check_after`.
+- `ReconcileConflict`: the service contradicts itself. You are asked again later.
+- `ReconcileUnsupported`: the service can't look anything up. Then a person has to decide.
 
-If your service does not recognize repeated IDs, give the call its own timeout, shorter than the 60
-seconds a step may take (30 in 0.2.0). Catch the error inside `execute`, and return
-`OutcomeUnknown(correlation="no reply")` from `agentic_saga.contracts.outcomes`. Then the library
-calls `reconcile` right away and doesn't send the step again. That covers a lost reply, but not a
-crash.
+If your service can't look anything up but recognizes repeated IDs, say for how long, with
+`idempotency_retention_seconds` in the step's `ToolCapabilities`. Within that time, the library sends
+the step again instead of asking a person. A whole call has to fit in, so a number below the 60
+seconds that a call may take changes nothing: a person is asked. Take the number from the service's
+own documentation: [Stripe](https://docs.stripe.com/api/idempotent_requests), for example, keeps an ID
+for at least 24 hours, which is `86_400`.
+
+Write `execute` and `reconcile` as `async def`, and give your HTTP client a time limit of its own,
+shorter than the 60 seconds a call may take. When the time is up, the worker can stop an `async`
+function, but not a request that runs in a thread. A plain function is refused.
+
+This is how `main` works. Version 0.2.0 sends a failed step once more before it asks, asks only once,
+and believes "I found nothing" right away. There, a service that ignores the ID can charge twice.
 
 **3. Return what the undo needs,** such as the payment reference:
 `EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets this result exactly as you
@@ -236,11 +250,12 @@ Never return a password, a key, or a card number. The result stays in Temporal's
 read long numbers in it, and so can the company that runs the AI.
 
 Keep it small. A result may have 64 KB and 4,096 values in all, 16 KB in one text, 256 entries in one
-list or object, and 16 levels. A bigger one counts as an error, although the customer has paid: the
-step is sent once more, and it isn't undone. You have to put that right by hand.
+list or object, and 16 levels. A bigger one counts as a lost answer, although the customer has paid. If
+your `reconcile` returns it as well, the job waits for a person.
 
 This is how `main` works. Version 0.2.0 cleans the result first, so there:
 
+- A step whose result is too big is sent once more, and never undone.
 - A field named like a secret never reaches the undo: `authorization_id`, `session_id`, and names with
   `token`, `password`, or `secret` in them.
 - About one in ten numbers of 13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a
@@ -250,11 +265,12 @@ This is how `main` works. Version 0.2.0 cleans the result first, so there:
 - If no field is left, the job gets stuck.
 
 **4. When the service says no, return `NoEffectConfirmed`,** for example
-`NoEffectConfirmed(reason="card declined")`. If you raise an error instead, the step is sent again.
+`NoEffectConfirmed(reason="card declined")`. If you raise an error instead, the library can't know
+that nothing happened, and it has to ask your `reconcile`.
 
-If the service is only busy, as with a 429 ("too many requests"), add `try_again=True`. Then the same
-step is sent again after a wait, and nothing is undone. Use it only when you are sure that nothing has
-happened. This is on `main`, but not in 0.2.0.
+If the service is only busy, as with a 429 ("too many requests"), or you couldn't connect to it at
+all, add `try_again=True`. Then the same step is sent again after a wait, and nothing is undone. Use
+it only when you are sure that nothing has happened. This is on `main`, but not in 0.2.0.
 
 ### When something goes wrong
 
@@ -264,40 +280,44 @@ longer than 60 seconds.
 
 | What happens | What the job does |
 | --- | --- |
-| A step fails | Sends it once more with the same ID, a second later. If that fails too, or is turned down, calls your `reconcile` |
-| A step returns `OutcomeUnknown`, or `PartialEffectConfirmed` (only part of it happened) | Calls your `reconcile`, without sending the step again |
+| A step fails, its worker crashes, or it returns `OutcomeUnknown` or `PartialEffectConfirmed` (only part of it happened) | Calls your `reconcile`. Nothing is sent again and nothing is undone before the answer is clear |
 | `reconcile` says the step happened | Carries on |
-| `reconcile` says it did not happen | Undoes the finished steps |
-| `reconcile` can't tell, says it is pending, or fails itself | Undoes the finished steps and ends as `human_required`. It doesn't ask again, and nobody can pick the job up, so check that step yourself |
+| `reconcile` says it did not happen | Sends the step again with the same ID, for about ten minutes, then undoes the finished steps |
+| `reconcile` can't tell, says it is pending, or fails itself | Asks again for about ten minutes, then waits at `human_required` for a person |
+| The service can't look anything up (`ReconcileUnsupported`) | Waits for a person at once, or sends the step again if `idempotency_retention_seconds` allows it |
 | The service refuses the step (`NoEffectConfirmed`) | Undoes the finished steps |
 | The service is busy (`NoEffectConfirmed` with `try_again=True`) | Sends the step again for about ten minutes, then undoes the finished steps |
 | A check fails | Asks again for about ten minutes, then undoes the finished steps |
 | A check doesn't return `verified: true` | Undoes the finished steps |
 | The AI can't be reached, picks a step that isn't allowed, or sends bad input | Asks it again for about ten minutes, then undoes the finished steps |
 | The AI says it is finished too early, or runs out of turns or tool calls | Undoes the finished steps |
+| You cancel the job | Starts no new step, finds out what became of the last one, and then undoes the finished steps |
 | Everything is done and the last check has passed, but the AI doesn't say so | Nothing is undone. The job ends as `succeeded_verified` |
-| The worker crashes or is replaced during a step | The same as a step that fails |
 | The worker crashes or is replaced while the AI is choosing | The next worker asks the AI again |
-| An undo fails | Sends it once more with the same ID, a second later, then calls `reconcile`. If that doesn't confirm the undo, the job waits at `human_required` for a person |
-| The service refuses an undo | The job waits at `human_required` for a person right away |
-| The service is busy when an undo is sent | Sends it again for about ten minutes, then waits for a person |
+| An undo fails | The same as for a step: asks first, and sends it again only if it did not happen |
+| An undo isn't done after about ten minutes, for example because the service refuses it | Waits at `human_required` for a person |
+| An undo can't use what the step returned | Waits at `human_required` for a person, right away |
 
 **"About ten minutes"** means: after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute. That is up
 to 16 calls for one step, and your AI provider may charge for each. When every call runs into its 60
-seconds, it takes about 26 minutes. You can change both numbers on `SagaWorkflowInput`:
-`patience_seconds=600`, where 0 means "ask only once", and `call_timeout_seconds=60`.
+seconds, it takes about 26 minutes. Waiting for a `check_after` comes on top. You can change both
+numbers on `SagaWorkflowInput`: `patience_seconds=600`, where 0 means "ask only once", and
+`call_timeout_seconds=60`.
+
+"I found nothing" counts after 60 seconds, or after `call_timeout_seconds` if that is longer. If the
+patience is over sooner, a person decides.
 
 **Without a check,** nobody can tell whether the work is complete. So with
 `require_terminal_proof=False`, a job that stops early keeps its work only if every required step is
 done and none of them could be taken again (`max_calls`).
 
-When everything is undone, the job ends as `compensated_verified`. If no step had finished yet, it
-ends as `aborted_clean`, or as `human_required` if the AI failed or a step's result is unknown.
+When everything is undone, the job ends as `compensated_verified`. If nothing was left to undo, it
+ends as `aborted_clean`.
 
-A person who steps in can only confirm that they did the undo by hand. They can't ask for another
-try. Your app reads the job with `query_saga_state` and sends the approval with
-`resolve_human_compensation`, including a reference that starts with `authz_`. If two people answer at
-once, the first answer counts and the second is refused. The code is in
+`human_required` always means that the job is open and waits for a person. They look the step up at
+the service, and then they say that it happened, that it did not happen, that the job should try
+again, or that it should give up on the step and undo the rest. If two people answer at once, the
+first answer counts and the second is refused. The code is in
 [When a job waits for a person](operations.md#when-a-job-waits-for-a-person).
 
 ## 5. Pick who chooses the next step
@@ -341,8 +361,7 @@ What it checks:
 - The order completes: reserve inventory -> charge payment -> schedule fulfillment -> verify order.
 - The delivery is refused after payment, so the undo runs newest-first:
   cancel fulfillment -> refund payment -> release inventory.
-- A payment goes through but its reply is lost. The same payment is sent once more. The fake payment
-  service recognizes its ID and doesn't charge again, but that reply is lost too. So the saga
+- A payment goes through but its reply is lost. The saga doesn't send the payment again. It
   reconciles the same operation: it asks the service, hears that the payment went through, and
   carries on.
 - A refund cannot be proven. The workflow stops at `human_required`;

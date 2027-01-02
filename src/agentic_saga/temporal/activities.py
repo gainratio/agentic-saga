@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import timedelta
 from typing import Never, cast
 
 from pydantic import AliasChoices, BaseModel, TypeAdapter, ValidationError
@@ -25,6 +26,7 @@ from agentic_saga.contracts.outcomes import (
     ReconcileEffectConfirmed,
     ReconcileNoEffectConfirmed,
     ReconcilePending,
+    ReconcileUnsupported,
     ReconciliationOutcome,
     generated_outcome_correlation,
 )
@@ -44,32 +46,28 @@ from agentic_saga.contracts.tools import (
     UnknownToolError,
 )
 from agentic_saga.temporal.contracts import (
-    ActivityIdentity,
+    CANNOT_LOOK_UP,
+    COMMAND_REJECTED,
+    CONTRACT_MISMATCH,
+    PROVIDER_BUSY,
+    PROVIDER_PENDING,
+    REPEAT_IS_SAFE,
     AgentDecisionRequest,
     AgentDecisionResult,
     CompensationActivityRequest,
-    ReconciliationActivityRequest,
+    EarlierQuestion,
     ReconciliationActivityResult,
     ToolActivityRequest,
     ToolActivityResult,
 )
-from agentic_saga.temporal.workflow import (
-    AGENT_DECISION_ACTIVITY,
-    BUSINESS_TOOL_ACTIVITY,
-    LIMITS_TOO_HIGH,
-    PROVIDER_BUSY,
-    RECONCILIATION_ACTIVITY,
-)
+from agentic_saga.temporal.delivery import BUSINESS_TOOL_ACTIVITY, RECONCILIATION_ACTIVITY
+from agentic_saga.temporal.workflow import AGENT_DECISION_ACTIVITY, LIMITS_TOO_HIGH
 
 _JSON_OBJECT: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
 _NO_EFFECT = "provider_confirmed_no_effect"
 _PARTIAL_EFFECT = "partial_effect_confirmed"
 _UNKNOWN_EFFECT = "provider_outcome_unknown"
-_PENDING = "provider_pending"
 _CONFLICT = "provider_evidence_conflict"
-_UNSUPPORTED = "provider_reconciliation_unsupported"
-_COMMAND_REJECTED = "command_rejected"
-_CONTRACT_MISMATCH = "tool_contract_mismatch"
 # A number the way JSON writes it. "10,00", "007" and "NaN" are not.
 _NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
 type _Definition = ReadToolDefinition[BaseModel, BaseModel] | EffectToolDefinition[BaseModel]
@@ -100,29 +98,43 @@ class TemporalActivities:
 
     @activity.defn(name=BUSINESS_TOOL_ACTIVITY)
     async def execute_tool(self, request: ToolActivityRequest) -> ToolActivityResult:
-        definition = _definition_or_none(self._registry, request.tool_name())
-        if definition is None:
-            return ToolActivityResult.failed(_COMMAND_REJECTED)
-        if not _request_matches_definition(request, definition):
-            return ToolActivityResult.failed(_CONTRACT_MISMATCH)
-        command = _tool_command(self._registry, request)
-        if command is None:
-            return ToolActivityResult.failed(_COMMAND_REJECTED)
-        return await _invoke_tool(request, definition, command)
+        """Carry out one step or undo, unless that could do it twice."""
+        prepared = _prepare(self._registry, request)
+        if isinstance(prepared, str):
+            result = ToolActivityResult.failed(prepared)
+        else:
+            result = await _invoke_tool(request, *prepared)
+        if result.outcome == "failed" and _is_in_doubt(request):
+            # This "no" is about the repeat. What became of the first request is still open.
+            return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+        return result
 
     @activity.defn(name=RECONCILIATION_ACTIVITY)
     async def reconcile(
-        self, request: ReconciliationActivityRequest
+        self, request: ToolActivityRequest | EarlierQuestion
     ) -> ReconciliationActivityResult:
-        definition = _definition_or_none(self._registry, request.tool_name)
-        if not _reconciliation_matches_definition(request, definition):
-            return ReconciliationActivityResult.unresolved("unsupported", _UNSUPPORTED)
-        command = _reconciliation_command(self._registry, request)
-        if command is None:
-            return ReconciliationActivityResult.confirmed_no_effect(_COMMAND_REJECTED)
+        """Ask the provider what became of one step or undo. This sends nothing."""
+        if isinstance(request, EarlierQuestion):
+            request = request.as_request()
+        prepared = _prepare(self._registry, request)
+        if isinstance(prepared, str):
+            return ReconciliationActivityResult.unresolved("unsupported", prepared)
+        definition, command = prepared
         effect = cast(EffectToolDefinition[BaseModel], definition)
-        context = _reconcile_context(_reconciliation_identity(request))
-        return await _invoke_reconciliation(effect, command, context)
+        return await _invoke_reconciliation(request, effect, command)
+
+
+def _prepare(
+    registry: ToolRegistry, request: ToolActivityRequest
+) -> tuple[_Definition, BaseModel] | str:
+    """Find the tool and fill in its command, or say why this Worker can't."""
+    definition = _definition_or_none(registry, request.tool_name())
+    if definition is None:
+        return COMMAND_REJECTED
+    if not _request_matches_definition(request, definition):
+        return CONTRACT_MISMATCH
+    command = _tool_command(registry, request)
+    return COMMAND_REJECTED if command is None else (definition, command)
 
 
 def _refuse_higher_limits(request: AgentDecisionRequest, budget: ExecutionBudget) -> None:
@@ -223,30 +235,10 @@ def _request_matches_definition(request: ToolActivityRequest, definition: _Defin
     )
 
 
-def _reconciliation_matches_definition(
-    request: ReconciliationActivityRequest, definition: _Definition | None
-) -> bool:
-    if request.compensation is not None:
-        return isinstance(definition, EffectToolDefinition)
-    return (
-        isinstance(definition, EffectToolDefinition)
-        and request.declared_kind == "effect"
-        and request.declared_compensation_tool == definition.compensate_with
-    )
-
-
 def _tool_command(registry: ToolRegistry, request: ToolActivityRequest) -> BaseModel | None:
     if request.forward is not None:
         return _command_or_none(registry, request.forward.tool_name, request.forward.arguments)
     return None if request.compensation is None else _undo_command(registry, request.compensation)
-
-
-def _reconciliation_command(
-    registry: ToolRegistry, request: ReconciliationActivityRequest
-) -> BaseModel | None:
-    if request.compensation is not None:
-        return _undo_command(registry, request.compensation)
-    return _command_or_none(registry, request.tool_name, request.arguments)
 
 
 def _undo_command(registry: ToolRegistry, undo: CompensationActivityRequest) -> BaseModel | None:
@@ -310,12 +302,6 @@ def _in_other_words(said: SerializableJson, asked: SerializableJson) -> Serializ
     return asked if is_same_word else said
 
 
-def _reconciliation_identity(request: ReconciliationActivityRequest) -> ActivityIdentity:
-    if request.compensation is not None:
-        return request.compensation.identity
-    return request.forward_identity
-
-
 def _command_or_none(registry: ToolRegistry, name: str, raw: JsonObject) -> BaseModel | None:
     try:
         return _validated_command(registry, name, raw)
@@ -330,19 +316,37 @@ async def _invoke_tool(
         if isinstance(definition, ReadToolDefinition):
             result = await definition.adapter.read(command)
             return ToolActivityResult.succeeded(hide_secrets(result.model_dump(mode="json")))
-        context = _effect_context(request)
-        return _tool_result(await definition.adapter.execute(command, context), context)
+        if _is_in_doubt(request) and not _repeat_is_safe(request, definition):
+            return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+        return _tool_result(await definition.adapter.execute(command, _effect_context(request)))
     except Exception:  # External adapter boundary must not serialize provider details.
         _raise_activity_failure("business tool adapter failed", "BusinessToolAdapterFailure")
 
 
+def _is_in_doubt(request: ToolActivityRequest) -> bool:
+    """Whether it may have happened already. 0.2.0 also let Temporal send a request again."""
+    is_resent = _activity_attempt() > 1 and not request.is_read()
+    return is_resent or request.unproven_since is not None
+
+
+def _repeat_is_safe(request: ToolActivityRequest, effect: EffectToolDefinition[BaseModel]) -> bool:
+    """Whether the provider will still recognise this request at the end of one more call."""
+    remembers = effect.capabilities.idempotency_retention_seconds
+    if remembers is None or request.unproven_since is None:
+        return False
+    call = activity.info()
+    ends_at = call.started_time + cast(timedelta, call.start_to_close_timeout)
+    return ends_at <= request.unproven_since + timedelta(seconds=remembers)
+
+
 async def _invoke_reconciliation(
-    definition: EffectToolDefinition[BaseModel],
-    command: BaseModel,
-    context: ReconcileContext,
+    request: ToolActivityRequest, effect: EffectToolDefinition[BaseModel], command: BaseModel
 ) -> ReconciliationActivityResult:
     try:
-        return _reconciliation_result(await definition.adapter.reconcile(command, context))
+        outcome = await effect.adapter.reconcile(command, _reconcile_context(request))
+        if isinstance(outcome, ReconcileUnsupported) and _repeat_is_safe(request, effect):
+            return ReconciliationActivityResult.unresolved("unsupported", REPEAT_IS_SAFE)
+        return _reconciliation_result(outcome)
     except Exception:  # External adapter boundary must not serialize provider details.
         _raise_activity_failure("reconciliation adapter failed", "ReconciliationAdapterFailure")
 
@@ -385,7 +389,7 @@ def _effect_context(request: ToolActivityRequest) -> EffectContext:
         step_instance_id=identity.step_instance_id,
         operation_id=identity.operation_id,
         fence_token=identity.semantic_generation + 1,
-        delivery_attempt=_activity_attempt(),
+        delivery_attempt=request.delivery_attempt,
         forward_receipts=receipts,
     )
 
@@ -403,31 +407,18 @@ def _activity_attempt() -> int:
         return 1
 
 
-def _tool_result(outcome: EffectOutcome, context: EffectContext) -> ToolActivityResult:
+def _tool_result(outcome: EffectOutcome) -> ToolActivityResult:
     if isinstance(outcome, EffectConfirmed):
         return ToolActivityResult.succeeded(outcome.receipt)
     if isinstance(outcome, NoEffectConfirmed):
-        return _no_effect_result(outcome, context)
+        return ToolActivityResult.failed(PROVIDER_BUSY if outcome.try_again else _NO_EFFECT)
     if isinstance(outcome, PartialEffectConfirmed):
         return ToolActivityResult.unresolved(_PARTIAL_EFFECT)
     return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
 
 
-def _no_effect_result(outcome: NoEffectConfirmed, context: EffectContext) -> ToolActivityResult:
-    """A "no" to the second request says nothing about the first, whose answer got lost."""
-    if context.delivery_attempt > 1:
-        return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
-    return ToolActivityResult.failed(PROVIDER_BUSY if outcome.try_again else _NO_EFFECT)
-
-
-def _reconcile_context(identity: ActivityIdentity) -> ReconcileContext:
-    context = EffectContext(
-        saga_id=identity.saga_id,
-        step_instance_id=identity.step_instance_id,
-        operation_id=identity.operation_id,
-        fence_token=identity.semantic_generation + 1,
-        delivery_attempt=_activity_attempt(),
-    )
+def _reconcile_context(request: ToolActivityRequest) -> ReconcileContext:
+    context = _effect_context(request)
     correlation = generated_outcome_correlation(
         context.saga_id, context.operation_id, 1, "reconcile"
     )
@@ -438,9 +429,11 @@ def _reconciliation_result(outcome: ReconciliationOutcome) -> ReconciliationActi
     if isinstance(outcome, ReconcileEffectConfirmed):
         return ReconciliationActivityResult.confirmed_effect(outcome.receipt)
     if isinstance(outcome, ReconcileNoEffectConfirmed):
-        return ReconciliationActivityResult.confirmed_no_effect(_NO_EFFECT)
+        return ReconciliationActivityResult.confirmed_no_effect(_NO_EFFECT, final=outcome.final)
     if isinstance(outcome, ReconcilePending):
-        return ReconciliationActivityResult.unresolved("pending", _PENDING)
+        return ReconciliationActivityResult.unresolved(
+            "pending", PROVIDER_PENDING, check_after=outcome.check_after
+        )
     if isinstance(outcome, ReconcileConflict):
         return ReconciliationActivityResult.unresolved("conflict", _CONFLICT)
-    return ReconciliationActivityResult.unresolved("unsupported", _UNSUPPORTED)
+    return ReconciliationActivityResult.unresolved("unsupported", CANNOT_LOOK_UP)
