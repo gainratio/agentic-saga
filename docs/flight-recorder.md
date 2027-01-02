@@ -127,6 +127,10 @@ The selected event, replay cursor, and view are local browser state. Changing ru
 predictably; the recorder does not create stale URL deep links. Flight Path and Story cap their DOM
 at the latest 200 visible events, while the source trace remains available through bounded replay.
 
+In version 0.2.0 a long job is too big to show. With the small trip example, 25 steps fit and 30
+don't: `project_run_trace` raises `JsonPayloadError`. The job itself runs, and undoes its steps, as
+usual.
+
 ## Trust boundary
 
 The browser accepts the current snake_case `RunTrace` contract projected from Temporal Workflow

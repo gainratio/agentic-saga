@@ -227,7 +227,8 @@ step's result. The library cleans that result first, so in 0.2.0:
 - Don't name a field like a secret. `authorization_id`, `session_id`, and names with `token`,
   `password`, or `secret` in them are dropped, and the undo never sees them.
 - Put letters in front of a long number, as in `pay_1234567890123456`. About one in ten numbers of
-  13 to 19 digits looks like a card number, and becomes `[REDACTED]`.
+  13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a number like that is in the
+  goal, the job doesn't even start.
 - If a result repeats one of the step's inputs, give it exactly the same value. Otherwise the undo
   is refused.
 - Return at least one field that isn't dropped. With none left, the job gets stuck.
