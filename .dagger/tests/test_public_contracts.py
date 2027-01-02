@@ -11,10 +11,10 @@ import subprocess
 import sys
 import tomllib
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import cast
+from typing import Self, cast
 
 import dagger
 import pytest
@@ -973,12 +973,67 @@ def test_should_fail_closed_for_an_invalid_shared_artifact_manifest(manifest: st
         main._validated_manifest(manifest)
 
 
+class RecordingGraph:
+    """Record every call on a lazy Dagger object, whatever it is."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def __getattr__(self, name: str) -> Callable[..., Self]:
+        def record(*arguments: object, **_options: object) -> Self:
+            self.calls.append((name, *arguments))
+            return self
+
+        return record
+
+
+def test_should_run_these_tests_with_the_bindings_the_engine_generated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given a stand-in for the engine and for the container with the newest Python.
+    graph = RecordingGraph()
+    source = cast(Directory, object())
+    monkeypatch.setattr(main, "dag", graph)
+    monkeypatch.setattr(main, "_python", graph.python)
+
+    # When the module's own gate is put together.
+    main._module_gate(source)
+
+    # Then it runs in the module's folder, beside the generated bindings.
+    assert graph.calls == [
+        ("current_module",),
+        ("source",),
+        ("directory", "sdk"),
+        ("python", source, PYTHON_IMAGES[1]),
+        ("with_directory", "/src/.dagger/sdk", graph),
+        ("with_workdir", "/src/.dagger"),
+        ("without_env_variable", "UV_PROJECT_ENVIRONMENT"),
+        ("with_exec", ["uv", "run", "--frozen", "--all-extras", "poe", "gate"]),
+    ]
+
+
+class _ModuleGate:
+    """Record which source the module's gate got, and when it really ran."""
+
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+        self.source: object = None
+
+    def __call__(self, source: object) -> Self:
+        self.source = source
+        return self
+
+    async def sync(self) -> None:
+        self._events.append("module")
+
+
 def test_should_orchestrate_ci_with_plain_async_collaborators(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Given concrete source and output identities supplied by async collaborators.
     source, verified, artifacts, frontend = object(), object(), object(), object()
     events: list[str] = []
+    module_gate = _ModuleGate(events)
 
     async def resolve(received: object, commit_sha: str, repository: str) -> object:
         assert repository == GAINRATIO_REPOSITORY
@@ -1002,6 +1057,7 @@ def test_should_orchestrate_ci_with_plain_async_collaborators(
         return VALID_MANIFEST
 
     monkeypatch.setattr(main, "_release_source", resolve)
+    monkeypatch.setattr(main, "_module_gate", module_gate)
     monkeypatch.setattr(main, "_shared_outputs", shared)
     monkeypatch.setattr(main, "_runtime_matrix", matrix)
     monkeypatch.setattr(main, "_artifact_manifest", manifest, raising=False)
@@ -1009,13 +1065,14 @@ def test_should_orchestrate_ci_with_plain_async_collaborators(
     # When public CI is awaited.
     result = asyncio.run(_saga(source).ci("a" * 40, GAINRATIO_REPOSITORY))
 
-    # Then the resolved source flows into both later orchestration phases.
+    # Then the resolved source flows into the module's gate and both later phases.
     assert result == (
         "Agentic Saga canonical Dagger gate passed\n"
         "packaged browser fresh-navigation p95 ms: 3.12=123.456, 3.13=124.567\n"
         f"SHA256SUMS\n{VALID_MANIFEST}"
     )
-    assert events == ["resolve", "shared", "matrix", "manifest"]
+    assert events == ["resolve", "module", "shared", "matrix", "manifest"]
+    assert module_gate.source is verified
 
 
 def test_should_audit_the_dagger_lock_inside_security() -> None:
