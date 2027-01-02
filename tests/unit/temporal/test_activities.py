@@ -356,8 +356,12 @@ async def test_a_run_that_has_begun_is_not_refused_when_its_new_worker_allows_le
 
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
-    [("charge", {"amount": "1.00 USD"}), ("charge", {"amount": 1, "note": "x"}), ("refund", {})],
-    ids=["wrong type", "extra field", "a step that is not offered"],
+    [
+        ("charge", {"amount": "1.00 USD"}),
+        ("charge", {"amount": 1, "note": "x"}),
+        ("refund", {"amount": 1}),
+    ],
+    ids=["wrong type", "extra field", "a step that is not on offer"],
 )
 async def test_a_step_that_cannot_be_run_is_no_answer_so_the_agent_is_asked_again(
     tool_name: str, arguments: JsonObject
