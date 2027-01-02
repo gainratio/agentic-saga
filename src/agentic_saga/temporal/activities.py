@@ -380,10 +380,17 @@ def _tool_result(outcome: EffectOutcome, context: EffectContext) -> ToolActivity
     if isinstance(normalized, EffectConfirmed):
         return ToolActivityResult.succeeded(_public_object(normalized.receipt))
     if isinstance(normalized, NoEffectConfirmed):
-        return ToolActivityResult.failed(PROVIDER_BUSY if normalized.try_again else _NO_EFFECT)
+        return _no_effect_result(normalized, context)
     if isinstance(normalized, PartialEffectConfirmed):
         return ToolActivityResult.unresolved(_PARTIAL_EFFECT)
     return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+
+
+def _no_effect_result(outcome: NoEffectConfirmed, context: EffectContext) -> ToolActivityResult:
+    """A "no" to the second request says nothing about the first, whose answer got lost."""
+    if context.delivery_attempt > 1:
+        return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
+    return ToolActivityResult.failed(PROVIDER_BUSY if outcome.try_again else _NO_EFFECT)
 
 
 def _reconcile_context(identity: ActivityIdentity) -> ReconcileContext:

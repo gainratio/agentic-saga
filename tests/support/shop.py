@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from temporalio import activity
 from temporalio.client import Client
+from temporalio.contrib.pydantic import pydantic_data_converter
+from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
 from agentic_saga.contracts.actions import AgentProposal, Finish, ToolCall
@@ -28,12 +31,14 @@ from agentic_saga.contracts.outcomes import (
     ReconciliationOutcome,
 )
 from agentic_saga.contracts.runtime import (
+    AgentDriver,
     ExecutionBudget,
     SagaGoal,
     SagaObservation,
     ToolDescriptor,
 )
 from agentic_saga.contracts.tools import (
+    EffectAdapter,
     EffectContext,
     EffectToolDefinition,
     ReconcileContext,
@@ -75,8 +80,13 @@ class Ledger:
         return self.path.read_text().splitlines() if self.path.exists() else []
 
 
+class NoLookup:
+    async def reconcile(self, command: object, context: ReconcileContext) -> ReconciliationOutcome:
+        return ReconcileUnsupported(reason="this shop keeps no list to look things up in")
+
+
 @dataclass(frozen=True)
-class Till:
+class Till(NoLookup):
     """Do the work, write it in the ledger and say so."""
 
     name: str
@@ -85,9 +95,6 @@ class Till:
     async def execute(self, command: Order, context: EffectContext) -> EffectOutcome:
         self.ledger.write(self.name)
         return EffectConfirmed(receipt={"order_id": command.order_id, "by": self.name})
-
-    async def reconcile(self, command: Order, context: ReconcileContext) -> ReconciliationOutcome:
-        return ReconcileUnsupported(reason="this shop keeps no list to look things up in")
 
 
 @dataclass(frozen=True)
@@ -116,7 +123,7 @@ class Agent:
             proposal_id=proposal_id,
             based_on_saga_seq=observation.saga_seq,
             tool_name=names[0],
-            arguments={"order_id": "order_1"},
+            arguments=observation.goal.context,
             rationale="Take the next step.",
         )
 
@@ -130,8 +137,19 @@ async def _anyone_may_decide(
     )
 
 
-def shop_worker(client: Client, task_queue: str, agent: Agent) -> Worker:
-    activities = TemporalActivities(agent, _registry(agent.ledger), BUDGET)
+@asynccontextmanager
+async def shop_temporal() -> AsyncIterator[Client]:
+    """Start a Temporal server for one test. It skips waiting times instead of sitting them out."""
+    async with await WorkflowEnvironment.start_time_skipping(
+        data_converter=pydantic_data_converter
+    ) as environment:
+        yield environment.client
+
+
+def shop_worker(
+    client: Client, task_queue: str, agent: AgentDriver, registry: ToolRegistry
+) -> Worker:
+    activities = TemporalActivities(agent, registry, BUDGET)
     return Worker(
         client,
         task_queue=task_queue,
@@ -150,11 +168,19 @@ def shop_worker(client: Client, task_queue: str, agent: Agent) -> Worker:
 
 
 def shop_order(
-    saga_id: str, *, max_tool_calls: int = BUDGET.tool_call_limit, call_timeout_seconds: int = 60
+    saga_id: str,
+    *,
+    order_id: str = "order_1",
+    max_tool_calls: int = BUDGET.tool_call_limit,
+    call_timeout_seconds: int = 60,
 ) -> SagaWorkflowInput:
     return SagaWorkflowInput(
         saga_id=saga_id,
-        goal=SagaGoal(goal_id="sell_one_order", text="Charge the order, then ship it.", context={}),
+        goal=SagaGoal(
+            goal_id="sell_one_order",
+            text="Charge the order, then ship it.",
+            context={"order_id": order_id},
+        ),
         tools=(
             WorkflowTool(name="charge", kind="effect", compensation_tool="refund"),
             WorkflowTool(
@@ -168,24 +194,30 @@ def shop_order(
     )
 
 
-def _registry(ledger: Ledger) -> ToolRegistry:
+def honest_shop(ledger: Ledger) -> ToolRegistry:
     return ToolRegistry(
         (
-            _effect("charge", "refund", ledger),
-            _effect("ship", "recall", ledger),
-            _effect("refund", None, ledger),
-            _effect("recall", None, ledger),
+            shop_step("charge", Order, Till("charge", ledger), undo="refund"),
+            shop_step("ship", Order, Till("ship", ledger), undo="recall"),
+            shop_step("refund", Order, Till("refund", ledger)),
+            shop_step("recall", Order, Till("recall", ledger)),
         )
     )
 
 
-def _effect(name: str, undo: str | None, ledger: Ledger) -> EffectToolDefinition[Order]:
+def shop_step[CommandT: BaseModel](
+    name: str,
+    input_model: type[CommandT],
+    adapter: EffectAdapter[CommandT],
+    *,
+    undo: str | None = None,
+) -> EffectToolDefinition[CommandT]:
     return EffectToolDefinition(
         name=name,
         definition_version="shop-v1",
         command_schema_version="shop-v1",
-        input_model=Order,
-        adapter=Till(name, ledger),
+        input_model=input_model,
+        adapter=adapter,
         capabilities=ToolCapabilities(
             reconciliation_supported=False,
             cancellation_supported=False,
@@ -200,7 +232,8 @@ def _effect(name: str, undo: str | None, ledger: Ledger) -> EffectToolDefinition
 
 async def _serve(target: str, task_queue: str, ledger: str) -> None:
     client = await connect_local_client(target)
-    await shop_worker(client, task_queue, Agent(Ledger(Path(ledger)), stuck=True)).run()
+    book = Ledger(Path(ledger))
+    await shop_worker(client, task_queue, Agent(book, stuck=True), honest_shop(book)).run()
 
 
 if __name__ == "__main__":
