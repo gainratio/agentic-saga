@@ -11,7 +11,8 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from agentic_saga.contracts.actions import Finish, ToolCall
-    from agentic_saga.contracts.common import Direction, JsonObject
+    from agentic_saga.contracts.common import Direction, JsonObject, JsonPayloadError
+    from agentic_saga.contracts.redaction import hide_secrets
     from agentic_saga.contracts.runtime import SagaStatus
     from agentic_saga.temporal.contracts import (
         ActivityIdentity,
@@ -507,8 +508,9 @@ class AgenticSagaWorkflow:
         self._record_event("reconciliation_result", details)
 
     def _record_event(self, kind: str, details: JsonObject) -> None:
+        """Write down what happened. The agent and the Flight Recorder read it."""
         state = self._state()
-        event = _workflow_event(state, kind, details, state.status)
+        event = _workflow_event(state, kind, _for_show(details), state.status)
         self._state_value = state.model_copy(update={"events": (*state.events, event)})
 
     def _sync_compensations(self) -> None:
@@ -649,6 +651,15 @@ def _growing_waits(patience_seconds: int) -> Iterator[int]:
 
 def _refusal(message: str) -> ApplicationError:
     return ApplicationError(message, type="HumanResolutionStale", non_retryable=True)
+
+
+def _for_show(details: JsonObject) -> JsonObject:
+    """Hide the secrets, and leave out what is too big. Temporal's history still has it all."""
+    try:
+        return hide_secrets(details)
+    except JsonPayloadError:  # Arguments and a receipt that are each fine can be too much together.
+        left_out = {"arguments": None, "public_receipt": None, "left_out": "too big to show"}
+        return cast(JsonObject, {**details, **left_out})
 
 
 def _event_details(

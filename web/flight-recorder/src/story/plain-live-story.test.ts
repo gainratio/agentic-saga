@@ -79,13 +79,32 @@ describe("plain live story", () => {
     );
   });
 
-  it("explains a lost reply without implying a second charge", () => {
+  it("explains a lost reply as it is, the second try included", () => {
     expect(storyAt("lost-response", 5).caption).toBe(
-      "The card company didn't reply. Asking whether the card was charged, instead of charging it again.",
+      "The card company didn't reply, not even to a second try. Asking whether the card was charged.",
     );
     expect(storyAt("lost-response", 6).caption).toBe(
       "The card company confirmed one charge. Carrying on.",
     );
+  });
+
+  it.each([
+    [
+      "issue_shipping_credit",
+      "Billing didn't reply, not even to a second try. Asking whether the $15 credit was applied.",
+    ],
+    ["book_express_courier", "No reply, not even to a second try. Asking what happened."],
+  ])("explains a lost reply to %s in the stuck-order story", (tool, caption) => {
+    const recorded = trace("lost-response");
+    const events = recorded.events.map((event) =>
+      event.saga_seq === 5 ? { ...event, tool_name: tool } : event,
+    );
+
+    const story = plainLiveStory(projectReplay({ ...recorded, events }, 4), {
+      presentation: "order-concern",
+    });
+
+    expect(story.caption).toBe(caption);
   });
 
   it("says who stands in for the person when the demo signs off", () => {

@@ -209,17 +209,18 @@ def _require_encoded_bytes(value: int) -> None:
 
 def _encoded_node_bytes(value: object) -> int:
     if type(value) is _ImmutableJsonObject:
-        return len(_encode_json(thaw_json(value)))
+        return len(encode_json(thaw_json(value)))
     if type(value) is list:
         length = len(cast(list[object], value))
         return 2 + max(0, length - 1)
     if type(value) is dict:
         length = len(cast(dict[object, object], value))
         return 2 + length + max(0, length - 1)
-    return len(_encode_json(value))
+    return len(encode_json(value))
 
 
-def _encode_json(value: object) -> bytes:
+def encode_json(value: object) -> bytes:
+    """Encode JSON that is known to be good. ``canonical_json`` checks it first."""
     return json.dumps(
         value,
         sort_keys=True,
@@ -291,7 +292,7 @@ type JsonValue = Annotated[_FrozenJsonValue, _JsonValueMarker]
 def canonical_json(value: object) -> bytes:
     """Encode strict JSON using the runtime's byte-stable representation."""
     validated = _freeze_json(value)
-    return _encode_json(thaw_json(validated))
+    return encode_json(thaw_json(validated))
 
 
 def sha256_json(value: object) -> str:

@@ -57,12 +57,14 @@ describe("StoryView", () => {
   });
 
   it("bounds a large story while preserving the newest replay evidence", () => {
-    const repeated = repeatProjectedEvents(500);
-    render(<StoryView events={repeated} onSelectEvent={vi.fn()} />);
+    const note = "Showing the latest 200 of 500 visible events.";
+    render(<StoryView events={repeatProjectedEvents(500)} onSelectEvent={vi.fn()} />);
 
-    expect(screen.getAllByRole("row")).toHaveLength(201);
-    expect(screen.getByText("Showing the latest 200 of 500 visible events.")).toBeVisible();
-    expect(screen.getByRole("cell", { name: "301" })).toBeVisible();
+    // Read the rows directly: looking up a thousand cells by role takes seconds on a busy machine.
+    const { rows } = screen.getByRole<HTMLTableElement>("table", { name: "Causal story" });
+    const newest = Array.from({ length: 200 }, (_, index) => String(301 + index));
+    expect(Array.from(rows, (row) => row.cells[0]?.textContent)).toEqual(["Step", ...newest]);
+    expect(screen.getByText(note, { selector: "p" })).toBeVisible();
   });
 
   it("preserves the uncertain payment event after later reconciliation confirms payment", () => {

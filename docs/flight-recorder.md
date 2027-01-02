@@ -128,9 +128,9 @@ The selected event, replay cursor, and view are local browser state. Changing ru
 predictably; the recorder does not create stale URL deep links. Flight Path and Story cap their DOM
 at the latest 200 visible events, while the source trace remains available through bounded replay.
 
-In version 0.2.0 a long job is too big to show. With the small trip example, 25 steps fit and 30
-don't: `project_run_trace` raises `JsonPayloadError`. The job itself runs, and undoes its steps, as
-usual.
+Even the longest job can be shown: 99 steps, and all of them undone. In version 0.2.0 that is too big.
+With the small trip example, 25 steps fit and 30 don't: `project_run_trace` raises
+`JsonPayloadError`. The job itself runs, and undoes its steps, as usual.
 
 ## Trust boundary
 
@@ -173,8 +173,8 @@ destination. Local-filesystem behavior, directory access, ACLs, same-UID mutatio
 cleanup remain operator responsibilities.
 
 Only redacted inputs, outputs, receipts, structured rationale, authority, state, and causal IDs are
-displayed. Private chain-of-thought is neither expected nor rendered. The default Temporal
-converter accepts only public/redacted Workflow payloads; private production history requires an
+displayed. Private chain-of-thought is neither expected nor rendered. Temporal's own history is not
+redacted: it keeps every receipt as the provider gave it. Private production history requires an
 application-configured encryption codec and namespace access controls. Built-in credential and
 payment-secret rules are only a floor, so applications must explicitly classify every ordinary PII
 field they admit. Browser validation is defense in depth, not a secret scrubber. Generic JSON

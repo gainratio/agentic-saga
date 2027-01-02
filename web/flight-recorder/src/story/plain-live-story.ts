@@ -108,7 +108,7 @@ const ECOMMERCE_COPY: StoryCopy = {
   },
   settledReply: "The card company confirmed one charge.",
   lostChargeReply:
-    "The card company didn't reply. Asking whether the card was charged, instead of charging it again.",
+    "The card company didn't reply, not even to a second try. Asking whether the card was charged.",
   proofPassed: "The final check passed: the order really went through.",
   proofFailed: "The final check failed: the delivery company turned the order down.",
   unknownUndoCaption:
@@ -174,7 +174,7 @@ const ORDER_CONCERN_COPY: StoryCopy = {
   },
   settledReply: "Billing confirmed one $15 courtesy credit.",
   lostChargeReply:
-    "Billing didn't reply. Asking whether the $15 credit already applied, instead of crediting twice.",
+    "Billing didn't reply, not even to a second try. Asking whether the $15 credit was applied.",
   proofPassed: "The depot check passed: the original parcel was stopped before leaving.",
   proofFailed: "The depot check failed: the original parcel was just scanned onto a truck.",
   unknownUndoCaption:
@@ -276,7 +276,7 @@ function captionFor(event: TraceEvent, copy: StoryCopy): string {
 
 function lostReply(event: TraceEvent, copy: StoryCopy): string {
   if (event.tool_name === copy.chargeTool) return copy.lostChargeReply;
-  return "No reply yet. Asking what happened instead of trying again.";
+  return "No reply, not even to a second try. Asking what happened.";
 }
 
 function outputKind(event: TraceEvent): unknown {

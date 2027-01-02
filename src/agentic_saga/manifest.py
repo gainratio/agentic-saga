@@ -22,7 +22,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from agentic_saga.contracts.common import JsonPayloadError, canonical_json, require_bounded_json
-from agentic_saga.contracts.redaction import RedactionPolicy, redact_json
+from agentic_saga.contracts.redaction import SECRETS_ONLY, RedactionPolicy, redact_json
 from agentic_saga.contracts.runtime import ExecutionBudget, ToolDescriptor
 from agentic_saga.contracts.tools import ToolRegistry, UnknownToolError
 
@@ -346,7 +346,7 @@ def _require_public_descriptors(descriptors: tuple[ToolDescriptor, ...]) -> None
 def require_public_agent_payload(value: object) -> None:
     """Reject secret-like content before it crosses the model boundary."""
     encoded = _canonical_json(value)
-    was_redacted = redact_json(value, RedactionPolicy()) != value
+    was_redacted = redact_json(value, SECRETS_ONLY) != value
     if was_redacted or _contains_high_confidence_secret([encoded]):
         raise ValueError("agent payload contains private material")
 

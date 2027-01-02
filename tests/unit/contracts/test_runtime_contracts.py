@@ -71,6 +71,14 @@ def test_goal_rejects_private_text_or_context() -> None:
         SagaGoal(goal_id="checkout", text="Checkout safely.", context={"api_key": "hidden"})
 
 
+def test_goal_accepts_an_order_number_that_looks_like_a_card_number() -> None:
+    number = "1234567812345670"
+
+    goal = SagaGoal(goal_id="checkout", text=number, context={"order_id": number})
+
+    assert (goal.text, goal.context["order_id"]) == (number, number)
+
+
 def test_read_evidence_requires_exactly_one_outcome() -> None:
     evidence = ReadEvidence(
         tool_name="inspect_order",

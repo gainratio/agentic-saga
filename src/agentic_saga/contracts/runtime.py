@@ -16,7 +16,7 @@ from pydantic import (
 
 from agentic_saga.contracts.actions import AgentProposal
 from agentic_saga.contracts.common import JsonObject, Reversibility, SagaId, thaw_json_object
-from agentic_saga.contracts.redaction import RedactionPolicy, redact_json
+from agentic_saga.contracts.redaction import SECRETS_ONLY, redact_json
 from agentic_saga.contracts.tools import EffectToolDefinition, ReadToolDefinition
 
 type _BoundedName = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)]
@@ -99,7 +99,7 @@ class SagaGoal(BaseModel):
     @field_validator("text")
     @classmethod
     def require_public_text(cls, value: str) -> str:
-        if redact_json(value, RedactionPolicy()) != value:
+        if redact_json(value, SECRETS_ONLY) != value:
             raise ValueError("goal text contains private material")
         return value
 
@@ -107,7 +107,7 @@ class SagaGoal(BaseModel):
     @classmethod
     def require_public_context(cls, value: JsonObject) -> JsonObject:
         public = thaw_json_object(value)
-        if redact_json(public, RedactionPolicy()) != public:
+        if redact_json(public, SECRETS_ONLY) != public:
             raise ValueError("goal context contains private material")
         return value
 

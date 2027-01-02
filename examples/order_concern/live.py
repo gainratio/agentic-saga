@@ -51,7 +51,13 @@ type TracePublisher = Callable[[RunTrace], None]
 _MAX_STEP_DELAY: Final[float] = 10.0
 _MAX_PORT: Final[int] = 65535
 _SKIPPABLE_QUERY_ERRORS: Final[frozenset[RPCStatusCode]] = frozenset(
-    {RPCStatusCode.NOT_FOUND, RPCStatusCode.CANCELLED, RPCStatusCode.DEADLINE_EXCEEDED}
+    {
+        RPCStatusCode.NOT_FOUND,
+        RPCStatusCode.CANCELLED,
+        RPCStatusCode.DEADLINE_EXCEEDED,
+        # On a busy computer the demo's own worker can go quiet for a while.
+        RPCStatusCode.FAILED_PRECONDITION,
+    }
 )
 _STORIES: Final[dict[ConcernScenario, str]] = {
     ConcernScenario.ALREADY_IN_TRANSIT: (
@@ -61,7 +67,7 @@ _STORIES: Final[dict[ConcernScenario, str]] = {
         "original parcel is confirmed stopped at the depot, so the express replacement ships"
     ),
     ConcernScenario.LOST_RESPONSE: (
-        "the courtesy-credit reply is lost and reconciled instead of crediting twice"
+        "the credit gets no reply, not even on a second try, so the run asks if it went through"
     ),
     ConcernScenario.COMPENSATION_FAILURE: (
         "the credit reversal reply is lost, so the workflow pauses for a support lead"

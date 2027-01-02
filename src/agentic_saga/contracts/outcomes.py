@@ -1,29 +1,32 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Annotated, Final, Literal, cast
+from typing import Annotated, Final, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from agentic_saga.contracts.common import JsonObject
-from agentic_saga.contracts.redaction import RedactionPolicy, redact_json
 
 type _BoundedText = Annotated[str, Field(min_length=1, max_length=500)]
-SAFE_NO_EFFECT_REASON = "provider_confirmed_no_effect"
-SAFE_RECONCILE_NO_EFFECT_REASON = "provider_confirmed_no_effect"
-SAFE_RECONCILE_CONFLICT_REASON = "provider_evidence_conflict"
-SAFE_RECONCILE_UNSUPPORTED_REASON = "provider_reconciliation_unsupported"
 _OPAQUE_REFERENCE = re.compile(
     r"^opaque://[a-z][a-z0-9.-]{0,63}/[A-Za-z0-9_-]{8,128}/v[1-9][0-9]*$"
 )
-_JSON_OBJECT_ADAPTER: TypeAdapter[JsonObject] = TypeAdapter(JsonObject)
 _MAX_PARTIAL_RECEIPTS: Final[int] = 256
 
 
 class EffectConfirmed(BaseModel):
+    """Say that it happened, and return the provider's receipt.
+
+    The undo step gets the receipt exactly as it is, so put in what the undo needs: a payment
+    number, a booking number. Where a field is also one of the step's arguments, the receipt counts.
+
+    The receipt stays in Temporal's history, where everybody with access can read it. Never put in a
+    password, a key or a card number: the agent and the company that runs the language model can
+    read long numbers.
+    """
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["effect_confirmed"] = "effect_confirmed"
@@ -78,77 +81,9 @@ def generated_outcome_correlation(
     return f"opaque://agentic-saga/{sha256(material).hexdigest()}/v1"
 
 
-def _safe_receipt(receipt: JsonObject, policy: RedactionPolicy) -> JsonObject:
-    redacted = redact_json(receipt, policy)
-    return _JSON_OBJECT_ADAPTER.validate_python(redacted)
-
-
-def _normalize_confirmed(
-    outcome: EffectOutcome, policy: RedactionPolicy, fallback: str
-) -> EffectOutcome:
-    del fallback
-    confirmed = cast(EffectConfirmed, outcome)
-    return EffectConfirmed(receipt=_safe_receipt(confirmed.receipt, policy))
-
-
-def _normalize_partial(
-    outcome: EffectOutcome, policy: RedactionPolicy, fallback: str
-) -> EffectOutcome:
-    del fallback
-    partial = cast(PartialEffectConfirmed, outcome)
-    receipts = tuple(_safe_receipt(receipt, policy) for receipt in partial.receipts)
-    return PartialEffectConfirmed(receipts=receipts)
-
-
-def _normalize_no_effect(
-    outcome: EffectOutcome, policy: RedactionPolicy, fallback: str
-) -> EffectOutcome:
-    del policy, fallback
-    absent = cast(NoEffectConfirmed, outcome)
-    return NoEffectConfirmed(reason=SAFE_NO_EFFECT_REASON, try_again=absent.try_again)
-
-
-def _normalize_unknown(
-    outcome: EffectOutcome, policy: RedactionPolicy, fallback: str
-) -> EffectOutcome:
-    del policy
-    correlation = cast(OutcomeUnknown, outcome).correlation
-    return OutcomeUnknown(
-        correlation=correlation if is_safe_outcome_correlation(correlation) else fallback
-    )
-
-
-type _OutcomeNormalizer = Callable[[EffectOutcome, RedactionPolicy, str], EffectOutcome]
-_OUTCOME_NORMALIZERS: Mapping[str, _OutcomeNormalizer] = {
-    "effect_confirmed": _normalize_confirmed,
-    "no_effect_confirmed": _normalize_no_effect,
-    "partial_effect_confirmed": _normalize_partial,
-    "outcome_unknown": _normalize_unknown,
-}
-
-
-def normalize_effect_outcome(
-    outcome: EffectOutcome,
-    *,
-    fallback_correlation: str,
-    redaction_policy: RedactionPolicy | None = None,
-) -> EffectOutcome:
-    """Return the sole safe, canonical outcome form accepted by durable events."""
-    policy = redaction_policy or RedactionPolicy()
-    return _OUTCOME_NORMALIZERS[outcome.kind](outcome, policy, fallback_correlation)
-
-
-def safe_outcome_json(outcome: EffectOutcome) -> JsonObject:
-    """Return the canonical public JSON representation stored for an outcome."""
-    return _JSON_OBJECT_ADAPTER.validate_python(outcome.model_dump(mode="json"))
-
-
-def effect_outcome_is_safe(outcome: EffectOutcome) -> bool:
-    fallback = "opaque://agentic-saga/0000000000000000/v1"
-    return normalize_effect_outcome(outcome, fallback_correlation=fallback) == outcome
-
-
 class ReconcileEffectConfirmed(BaseModel):
+    """Say that it did happen. The receipt is treated like the one in ``EffectConfirmed``."""
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     kind: Literal["reconcile_effect_confirmed"] = "reconcile_effect_confirmed"
@@ -199,76 +134,3 @@ type ReconciliationOutcome = Annotated[
     | ReconcileUnsupported,
     Field(discriminator="kind"),
 ]
-
-
-def _normalize_reconcile_confirmed(
-    outcome: ReconciliationOutcome, policy: RedactionPolicy, fallback: str
-) -> ReconciliationOutcome:
-    del fallback
-    confirmed = cast(ReconcileEffectConfirmed, outcome)
-    return ReconcileEffectConfirmed(receipt=_safe_receipt(confirmed.receipt, policy))
-
-
-def _normalize_reconcile_absent(
-    outcome: ReconciliationOutcome, policy: RedactionPolicy, fallback: str
-) -> ReconciliationOutcome:
-    del outcome, policy, fallback
-    return ReconcileNoEffectConfirmed(reason=SAFE_RECONCILE_NO_EFFECT_REASON)
-
-
-def _normalize_reconcile_pending(
-    outcome: ReconciliationOutcome, policy: RedactionPolicy, fallback: str
-) -> ReconciliationOutcome:
-    del policy
-    pending = cast(ReconcilePending, outcome)
-    correlation = pending.correlation
-    if not is_safe_outcome_correlation(correlation):
-        correlation = fallback
-    return ReconcilePending(correlation=correlation, check_after=pending.check_after)
-
-
-def _normalize_reconcile_conflict(
-    outcome: ReconciliationOutcome, policy: RedactionPolicy, fallback: str
-) -> ReconciliationOutcome:
-    del outcome, policy, fallback
-    return ReconcileConflict(reason=SAFE_RECONCILE_CONFLICT_REASON)
-
-
-def _normalize_reconcile_unsupported(
-    outcome: ReconciliationOutcome, policy: RedactionPolicy, fallback: str
-) -> ReconciliationOutcome:
-    del outcome, policy, fallback
-    return ReconcileUnsupported(reason=SAFE_RECONCILE_UNSUPPORTED_REASON)
-
-
-type _ReconciliationNormalizer = Callable[
-    [ReconciliationOutcome, RedactionPolicy, str], ReconciliationOutcome
-]
-_RECONCILIATION_NORMALIZERS: Mapping[str, _ReconciliationNormalizer] = {
-    "reconcile_effect_confirmed": _normalize_reconcile_confirmed,
-    "reconcile_no_effect_confirmed": _normalize_reconcile_absent,
-    "reconcile_pending": _normalize_reconcile_pending,
-    "reconcile_conflict": _normalize_reconcile_conflict,
-    "reconcile_unsupported": _normalize_reconcile_unsupported,
-}
-
-
-def normalize_reconciliation_outcome(
-    outcome: ReconciliationOutcome,
-    *,
-    fallback_correlation: str,
-    redaction_policy: RedactionPolicy | None = None,
-) -> ReconciliationOutcome:
-    """Return the canonical public reconciliation evidence safe for persistence."""
-    policy = redaction_policy or RedactionPolicy()
-    return _RECONCILIATION_NORMALIZERS[outcome.kind](outcome, policy, fallback_correlation)
-
-
-def safe_reconciliation_json(outcome: ReconciliationOutcome) -> JsonObject:
-    """Return the canonical public JSON representation for reconciliation evidence."""
-    return _JSON_OBJECT_ADAPTER.validate_python(outcome.model_dump(mode="json"))
-
-
-def reconciliation_outcome_is_safe(outcome: ReconciliationOutcome) -> bool:
-    fallback = "opaque://agentic-saga/0000000000000000/v1"
-    return normalize_reconciliation_outcome(outcome, fallback_correlation=fallback) == outcome

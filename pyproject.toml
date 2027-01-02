@@ -166,7 +166,6 @@ source = ["agentic_saga"]
 [tool.mutmut]
 source_paths = ["src/agentic_saga"]
 only_mutate = [
-  "src/agentic_saga/contracts/outcomes.py",
   "src/agentic_saga/contracts/redaction.py",
   "src/agentic_saga/temporal/activities.py",
   "src/agentic_saga/temporal/journal.py",

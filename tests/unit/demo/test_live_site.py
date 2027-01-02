@@ -6,6 +6,7 @@ import logging
 import tomllib
 from hashlib import sha256
 from pathlib import Path
+from types import ModuleType
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -16,6 +17,7 @@ from agentic_saga.contracts.trace import RunTrace
 from examples.ecommerce import live
 from examples.ecommerce.domain import ScenarioName
 from examples.ecommerce.live import LiveSite
+from examples.order_concern import live as order_concern_live
 
 _TRACES = Path("examples/ecommerce/flight-recorder/traces")
 
@@ -147,22 +149,27 @@ class _Handle:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("demo", [live, order_concern_live], ids=["checkout", "order concern"])
 @pytest.mark.parametrize(
     ("status", "message"),
     [
         (RPCStatusCode.NOT_FOUND, "workflow not found"),
         (RPCStatusCode.CANCELLED, "Timeout expired"),
         (RPCStatusCode.DEADLINE_EXCEEDED, "query deadline exceeded"),
+        (
+            RPCStatusCode.FAILED_PRECONDITION,
+            "no poller seen for task queue recently, worker may be down",
+        ),
     ],
 )
 async def test_state_query_skips_a_poll_that_has_no_state_yet(
-    status: RPCStatusCode, message: str
+    status: RPCStatusCode, message: str, demo: ModuleType
 ) -> None:
-    # Given: the workflow is not started yet, or a busy server timed the query out
+    # Given: the workflow is not started yet, or a busy computer kept the query waiting
     handle = _Handle(RPCError(message, status, b""))
 
     # When
-    state = await live._current_state(cast(Any, handle))
+    state = await demo._current_state(handle)
 
     # Then
     assert state is None

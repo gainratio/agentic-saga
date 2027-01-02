@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+import re
 from typing import Never, cast
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import AliasChoices, BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -11,7 +13,7 @@ from agentic_saga.contracts.actions import AgentProposal, ToolCall
 from agentic_saga.contracts.common import (
     JsonObject,
     JsonPayloadError,
-    canonical_json,
+    SerializableJson,
     thaw_json_object,
 )
 from agentic_saga.contracts.outcomes import (
@@ -25,13 +27,8 @@ from agentic_saga.contracts.outcomes import (
     ReconcilePending,
     ReconciliationOutcome,
     generated_outcome_correlation,
-    normalize_effect_outcome,
 )
-from agentic_saga.contracts.redaction import (
-    RedactionPolicy,
-    contains_sensitive_json,
-    redact_json,
-)
+from agentic_saga.contracts.redaction import hide_secrets
 from agentic_saga.contracts.runtime import (
     AgentDriver,
     ExecutionBudget,
@@ -73,7 +70,10 @@ _CONFLICT = "provider_evidence_conflict"
 _UNSUPPORTED = "provider_reconciliation_unsupported"
 _COMMAND_REJECTED = "command_rejected"
 _CONTRACT_MISMATCH = "tool_contract_mismatch"
+# A number the way JSON writes it. "10,00", "007" and "NaN" are not.
+_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
 type _Definition = ReadToolDefinition[BaseModel, BaseModel] | EffectToolDefinition[BaseModel]
+type _Values = dict[str, SerializableJson]
 
 
 class TemporalActivities:
@@ -105,10 +105,7 @@ class TemporalActivities:
             return ToolActivityResult.failed(_COMMAND_REJECTED)
         if not _request_matches_definition(request, definition):
             return ToolActivityResult.failed(_CONTRACT_MISMATCH)
-        raw = _command_arguments(request, definition.input_model)
-        if raw is None:
-            return ToolActivityResult.failed(_COMMAND_REJECTED)
-        command = _command_or_none(self._registry, request.tool_name(), raw)
+        command = _tool_command(self._registry, request)
         if command is None:
             return ToolActivityResult.failed(_COMMAND_REJECTED)
         return await _invoke_tool(request, definition, command)
@@ -238,17 +235,79 @@ def _reconciliation_matches_definition(
     )
 
 
+def _tool_command(registry: ToolRegistry, request: ToolActivityRequest) -> BaseModel | None:
+    if request.forward is not None:
+        return _command_or_none(registry, request.forward.tool_name, request.forward.arguments)
+    return None if request.compensation is None else _undo_command(registry, request.compensation)
+
+
 def _reconciliation_command(
     registry: ToolRegistry, request: ReconciliationActivityRequest
 ) -> BaseModel | None:
-    if request.compensation is None:
-        return _command_or_none(registry, request.tool_name, request.arguments)
-    definition = _definition_or_none(registry, request.tool_name)
-    if not isinstance(definition, EffectToolDefinition):
-        return None
-    activity_request = ToolActivityRequest(compensation=request.compensation)
-    raw = _command_arguments(activity_request, definition.input_model)
-    return _command_or_none(registry, request.tool_name, raw) if raw is not None else None
+    if request.compensation is not None:
+        return _undo_command(registry, request.compensation)
+    return _command_or_none(registry, request.tool_name, request.arguments)
+
+
+def _undo_command(registry: ToolRegistry, undo: CompensationActivityRequest) -> BaseModel | None:
+    """Fill in the undo from the step's arguments and its receipt.
+
+    Where the two differ the receipt counts, because it is what the provider said. If the undo can't
+    read it, a person decides: what the step asked for need not be what was done.
+    """
+    model = registry.definition(undo.tool_name).input_model
+    asked, said = _by_field(model, undo.arguments), _by_field(model, undo.forward_receipt)
+    try:
+        return model.model_validate({**asked, **said})
+    except ValidationError as error:
+        unreadable = [detail["loc"] for detail in error.errors()]
+    for place in unreadable:
+        said = _reread(said, asked, place)
+    return _command_or_none(registry, undo.tool_name, cast(JsonObject, {**asked, **said}))
+
+
+def _by_field(model: type[BaseModel], values: JsonObject) -> _Values:
+    """Pick what the undo asks for, whichever of a field's names it comes under."""
+    plain = thaw_json_object(values)
+    picked: _Values = {}
+    for name, field in model.model_fields.items():
+        names = _names(name, field)
+        found = [plain[key] for key in names if key in plain]
+        if found:
+            picked[names[0]] = found[0]
+    return picked
+
+
+def _names(name: str, field: FieldInfo) -> list[str]:
+    """List the names of a field: what pydantic wants to read comes first, Python's own last."""
+    alias = field.validation_alias
+    choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
+    return [*(choice for choice in choices if isinstance(choice, str)), name]
+
+
+def _reread(said: _Values, asked: _Values, place: tuple[int | str, ...]) -> _Values:
+    """Put the one value that the undo can't read into other words."""
+    key = str(place[0]) if place else ""
+    if key not in said:
+        return said
+    value, step_value = said[key], asked.get(key)
+    if isinstance(value, dict):
+        inside = step_value if isinstance(step_value, dict) else {}
+        return {**said, key: _reread(value, inside, place[1:])}
+    return {**said, key: _in_other_words(value, step_value)}
+
+
+def _in_other_words(said: SerializableJson, asked: SerializableJson) -> SerializableJson:
+    """Turn ``"10.00"`` into a number, and ``"USD"`` into ``"usd"`` if the step wrote it so.
+
+    Nothing else: pydantic's own loose reading would take ``"12.00"`` for 12 cents.
+    """
+    if not isinstance(said, str):
+        return said
+    if _NUMBER.fullmatch(said):
+        return cast(float, json.loads(said))
+    is_same_word = isinstance(asked, str) and asked.casefold() == said.casefold()
+    return asked if is_same_word else said
 
 
 def _reconciliation_identity(request: ReconciliationActivityRequest) -> ActivityIdentity:
@@ -270,10 +329,9 @@ async def _invoke_tool(
     try:
         if isinstance(definition, ReadToolDefinition):
             result = await definition.adapter.read(command)
-            return ToolActivityResult.succeeded(_public_model(result))
+            return ToolActivityResult.succeeded(hide_secrets(result.model_dump(mode="json")))
         context = _effect_context(request)
-        outcome = await definition.adapter.execute(command, context)
-        return _tool_result(outcome, context)
+        return _tool_result(await definition.adapter.execute(command, context), context)
     except Exception:  # External adapter boundary must not serialize provider details.
         _raise_activity_failure("business tool adapter failed", "BusinessToolAdapterFailure")
 
@@ -284,36 +342,9 @@ async def _invoke_reconciliation(
     context: ReconcileContext,
 ) -> ReconciliationActivityResult:
     try:
-        outcome = await definition.adapter.reconcile(command, context)
-        return _reconciliation_result(outcome, context)
+        return _reconciliation_result(await definition.adapter.reconcile(command, context))
     except Exception:  # External adapter boundary must not serialize provider details.
         _raise_activity_failure("reconciliation adapter failed", "ReconciliationAdapterFailure")
-
-
-def _arguments(request: ToolActivityRequest) -> JsonObject:
-    selected = request.forward or request.compensation
-    if selected is None:
-        raise ValueError("tool activity request is absent")
-    return selected.arguments
-
-
-def _command_arguments(request: ToolActivityRequest, model: type[BaseModel]) -> JsonObject | None:
-    if request.compensation is None:
-        return _arguments(request)
-    arguments = thaw_json_object(request.compensation.arguments)
-    receipt = thaw_json_object(request.compensation.forward_receipt)
-    if _has_mismatched_overlap(arguments, receipt):
-        return None
-    combined = arguments | receipt
-    selected = {name: combined[name] for name in model.model_fields if name in combined}
-    return _JSON_OBJECT.validate_python(selected)
-
-
-def _has_mismatched_overlap(arguments: Mapping[str, object], receipt: Mapping[str, object]) -> bool:
-    return any(
-        key in arguments and canonical_json(arguments[key]) != canonical_json(value)
-        for key, value in receipt.items()
-    )
 
 
 def _raise_activity_failure(message: str, failure_type: str) -> Never:
@@ -333,7 +364,7 @@ def _prepend_if_bounded(
     raw: object, recent: list[dict[str, object]], base: dict[str, object]
 ) -> list[dict[str, object]]:
     try:
-        evidence = thaw_json_object(_public_object(raw))
+        evidence = thaw_json_object(hide_secrets(raw))
         candidate = [cast(dict[str, object], evidence), *recent]
         _JSON_OBJECT.validate_python(base | {"recent_events": candidate})
     except (JsonPayloadError, ValueError):
@@ -373,15 +404,11 @@ def _activity_attempt() -> int:
 
 
 def _tool_result(outcome: EffectOutcome, context: EffectContext) -> ToolActivityResult:
-    normalized = normalize_effect_outcome(
-        outcome,
-        fallback_correlation=_correlation(context, "effect"),
-    )
-    if isinstance(normalized, EffectConfirmed):
-        return ToolActivityResult.succeeded(_public_object(normalized.receipt))
-    if isinstance(normalized, NoEffectConfirmed):
-        return _no_effect_result(normalized, context)
-    if isinstance(normalized, PartialEffectConfirmed):
+    if isinstance(outcome, EffectConfirmed):
+        return ToolActivityResult.succeeded(outcome.receipt)
+    if isinstance(outcome, NoEffectConfirmed):
+        return _no_effect_result(outcome, context)
+    if isinstance(outcome, PartialEffectConfirmed):
         return ToolActivityResult.unresolved(_PARTIAL_EFFECT)
     return ToolActivityResult.unresolved(_UNKNOWN_EFFECT)
 
@@ -401,35 +428,15 @@ def _reconcile_context(identity: ActivityIdentity) -> ReconcileContext:
         fence_token=identity.semantic_generation + 1,
         delivery_attempt=_activity_attempt(),
     )
-    return ReconcileContext(**context.model_dump(), correlation=_correlation(context, "reconcile"))
+    correlation = generated_outcome_correlation(
+        context.saga_id, context.operation_id, 1, "reconcile"
+    )
+    return ReconcileContext(**context.model_dump(), correlation=correlation)
 
 
-def _correlation(context: EffectContext, category: str) -> str:
-    return generated_outcome_correlation(context.saga_id, context.operation_id, 1, category)
-
-
-def _reconciliation_result(
-    outcome: ReconciliationOutcome, context: EffectContext
-) -> ReconciliationActivityResult:
-    normalized = _normalize_reconciliation(outcome, context)
-    if isinstance(normalized, ReconcileEffectConfirmed):
-        return ReconciliationActivityResult.confirmed_effect(normalized.receipt)
-    return _unresolved_reconciliation(normalized)
-
-
-def _normalize_reconciliation(
-    outcome: ReconciliationOutcome, context: EffectContext
-) -> ReconciliationOutcome:
+def _reconciliation_result(outcome: ReconciliationOutcome) -> ReconciliationActivityResult:
     if isinstance(outcome, ReconcileEffectConfirmed):
-        return ReconcileEffectConfirmed(receipt=_public_object(outcome.receipt))
-    if isinstance(outcome, ReconcilePending):
-        return outcome.model_copy(update={"correlation": _correlation(context, "pending")})
-    return outcome
-
-
-def _unresolved_reconciliation(
-    outcome: ReconciliationOutcome,
-) -> ReconciliationActivityResult:
+        return ReconciliationActivityResult.confirmed_effect(outcome.receipt)
     if isinstance(outcome, ReconcileNoEffectConfirmed):
         return ReconciliationActivityResult.confirmed_no_effect(_NO_EFFECT)
     if isinstance(outcome, ReconcilePending):
@@ -437,29 +444,3 @@ def _unresolved_reconciliation(
     if isinstance(outcome, ReconcileConflict):
         return ReconciliationActivityResult.unresolved("conflict", _CONFLICT)
     return ReconciliationActivityResult.unresolved("unsupported", _UNSUPPORTED)
-
-
-def _public_model(value: BaseModel) -> JsonObject:
-    return _public_object(value.model_dump(mode="json"))
-
-
-def _public_object(value: object) -> JsonObject:
-    policy = RedactionPolicy()
-    redacted = redact_json(value, policy)
-    return _JSON_OBJECT.validate_python(_drop_sensitive_keys(redacted, policy))
-
-
-def _drop_sensitive_keys(value: object, policy: RedactionPolicy) -> object:
-    if isinstance(value, dict):
-        return _public_mapping(value, policy)
-    if isinstance(value, list):
-        return [_drop_sensitive_keys(item, policy) for item in value]
-    return value
-
-
-def _public_mapping(value: dict[object, object], policy: RedactionPolicy) -> dict[str, object]:
-    return {
-        cast(str, key): _drop_sensitive_keys(item, policy)
-        for key, item in value.items()
-        if not contains_sensitive_json({key: None}, policy)
-    }

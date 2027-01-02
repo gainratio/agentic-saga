@@ -15,14 +15,19 @@ first. Two exceptions:
   fails at the start. 0.2.0 would have run it.
 
 Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
-was started by this version. Such a run waits until an updated worker picks it up.
+was started by this version. Such a run waits until an updated worker picks it up. Don't let old and
+new workers run side by side for long: a 0.2.0 worker still leaves out part of the receipts of the
+steps it runs, and then a person may have to help with an undo.
 
 ### Fixed
 
-- **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each
-  step. One "too many requests", a dropped connection, a wrong argument, a crash or a deploy at that
-  moment, and the finished steps were undone. Now the agent is asked again, with growing waits that
-  add up to ten minutes. A step that only reads something is asked again in the same way.
+- **A short problem with the agent no longer undoes good work.** In 0.2.0 the agent was asked only
+  once for each step. One "too many requests", a dropped connection, a wrong argument, a crash or a
+  deploy at that moment, and the finished steps were undone. Now the agent is asked again, with
+  growing waits that add up to ten minutes. A step that only reads something is asked again in the
+  same way. This does not hold yet for a step that changes something: it gets two requests, a second
+  apart, as in 0.2.0. If both fail, or the first fails and the second is told "too many requests",
+  the library asks your `reconcile`. When that finds nothing, a paid order is still refunded.
 - **Work that is finished and checked stays finished.** When every step is done and its proof is
   fresh, the run ends as `succeeded_verified`, even if the agent then goes silent, uses up its turns
   or picks a step that is not allowed. The run's `guard_rejected` event says which of these it was.
@@ -40,9 +45,29 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **A run can no longer ask for more turns or tool calls than `saga.yaml` allows.** If it does, it
   fails at once, before any step, and the message names both numbers. In 0.2.0 these two limits had
   no effect on it.
+- **An undo step gets the whole receipt.** What a step returned now reaches its undo step unchanged.
+  In 0.2.0 a field whose name looks like a secret (`authorization_id`, `session_id`) was left out,
+  and an undo step that needs it was never called. An empty receipt, or one that differs from the
+  step's arguments (`USD` for `usd`), stopped the undo as well. Now the receipt counts, because it
+  is what the provider said: if you ask for 12.00 and the provider takes 10.00, 10.00 is refunded,
+  also when the receipt says `"10.00"` as text, or `USD` for your `usd`. If the undo step can't use
+  what the receipt says, for example euros where it takes only dollars, nothing is sent and a person
+  decides. A run that got stuck here carries on as soon as a worker with this version runs it. But
+  what 0.2.0 left out is gone: if the undo step needs it, a person decides.
+- **An undo step may use field names of its own (pydantic's `alias`),** also when the provider answers
+  with `orderId` and your step says `order_id`. In 0.2.0 such an undo step was never called.
+- **A long order number is not taken for a card number any more.** About one in ten 16-digit numbers
+  passes the check for card numbers. In 0.2.0 such a run was refused at the start, or a step got
+  `[REDACTED]` instead of the number. Now only the recording hides it.
+- **The Flight Recorder shows long jobs.** In 0.2.0 `project_run_trace` raised an error for a small
+  job with 30 steps. Now 99 steps work, and so does undoing them.
+- **The live demo does not crash on a busy computer** when Temporal says "no poller seen", and it
+  says what really happens: a script picks the steps, and after a lost answer the same request is
+  sent a second time before the run asks what happened.
 - **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
   before anything is sent again. In fact the same request is sent once more, with the same ID, and the
-  lookup comes after that. See
+  lookup comes after that. So a provider that does not recognise the ID charges twice, or refunds
+  twice. That also happens when a worker is killed or replaced in the middle of a step. See
   [When something goes wrong](docs/integration.md#when-something-goes-wrong).
 
 ### Added
@@ -53,7 +78,9 @@ was started by this version. Such a run waits until an updated worker picks it u
   answer. `0` means ask only once. That is stricter than 0.2.0, which tried a read twice: with `0`,
   one failed read of the proof undoes a paid order.
 - `NoEffectConfirmed(reason=..., try_again=True)`: how an adapter says "nothing happened, the
-  provider is only busy". The same request is sent again after a wait, and nothing is undone.
+  provider is only busy". The same request is sent again after a wait, and nothing is undone. This
+  is about a first request. When the first one got no answer, "busy" to the second one does not say
+  what became of it, and your `reconcile` is asked (see above).
 
 ### Changed
 
@@ -75,6 +102,30 @@ was started by this version. Such a run waits until an updated worker picks it u
 - **A late or outdated answer from a person** is refused with the error type `HumanResolutionStale`
   and a text that says why. It was a `ValueError`. Once the run has closed, the refusal comes from
   Temporal itself: `workflow execution already completed`.
+- **Receipts are kept as the provider gave them,** in Temporal's history and in the run's
+  `compensations`. In 0.2.0 what looked like a secret was taken out first. So return what the undo
+  step needs, and never a password, a key or a card number. To show a run to people, use
+  `project_run_trace`, which hides them.
+- **The agent can read long numbers now, and so can the company that runs your language model.** It
+  may need an order number for its next step. This goes for the goal, for receipts and for what a
+  step reads. In 0.2.0 a number that looks like a card number was hidden from them. So never return
+  a real card number.
+- **A field that looks like a secret now shows as `[REDACTED]`** in the run's events and in what the
+  agent reads. It used to be left out.
+- **An event without room for its arguments and receipt** says `"left_out": "too big to show"`. The
+  undo step still gets all of it. In 0.2.0 a run got stuck when the two were more than 64 KB.
+
+### Removed
+
+- Helpers in `agentic_saga.contracts.outcomes` that nothing uses any more: `normalize_*`, `safe_*`,
+  `*_is_safe` and the `SAFE_*` texts. `is_safe_outcome_correlation` stays.
+
+### Known problems
+
+- **A receipt that is too big counts as an error, although the customer has paid.** As in 0.2.0, the
+  step is sent once more and its undo is never called. A receipt may have 64 KB and 4,096 values in
+  all, 16 KB in one text, 256 entries in one list or object, and 16 levels. Return only what the undo
+  needs.
 
 ## [0.2.0] - 2026-12-23
 

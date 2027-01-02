@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from hashlib import sha256
 from typing import cast
 
-from agentic_saga.contracts.common import Direction, JsonObject, sha256_json
+from agentic_saga.contracts.common import Direction, JsonObject, encode_json, sha256_json
 from agentic_saga.contracts.redaction import RedactionPolicy, redact_json
 from agentic_saga.contracts.runtime import SagaStatus
 from agentic_saga.contracts.trace import RunTrace, TraceAuthority, TraceEvent, TraceProof
@@ -258,7 +259,7 @@ def _text_detail(event: WorkflowEvent, key: str) -> str | None:
 
 def _json_detail(event: WorkflowEvent, key: str) -> JsonObject | None:
     value = event.details.get(key)
-    return cast(JsonObject, value) if isinstance(value, Mapping) else None
+    return _public_details(cast(JsonObject, value)) if isinstance(value, Mapping) else None
 
 
 def _int_detail(event: WorkflowEvent, key: str) -> int | None:
@@ -277,7 +278,8 @@ def _trace_id(state: WorkflowState) -> str:
 
 
 def _state_hash(state: WorkflowState) -> str:
-    return sha256_json(cast(JsonObject, state.model_dump(mode="json")))
+    """Hash the whole state. ``sha256_json`` would refuse a long run: its limits fit one message."""
+    return sha256(encode_json(state.model_dump(mode="json"))).hexdigest()
 
 
 # Earlier unreleased Workflow builds recorded a hardcoded "compensation_verified" event that
