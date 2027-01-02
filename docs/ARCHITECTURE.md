@@ -63,27 +63,25 @@ Saga asks the provider what happened instead of guessing.
 
 ## Why let an agent choose the steps?
 
-A fixed orchestrator accumulates branches for alternate suppliers, stale facts, partial progress,
-retries, and every new exception. An agent can look at fresh public facts and choose the best
-currently allowed step without encoding every route as nested `if/else` logic.
+If you write out every route by hand, the code grows a new branch for each supplier, each late fact,
+and each exception. An agent can look at what has happened so far and pick the best step that is
+allowed right now.
 
-The agent chooses; it is not in charge of the transaction. The model does not receive unrestricted
-functions. On each turn it sees a small, typed set of eligible tools. The Workflow then checks the
-proposal against fixed rules and runs it.
+The agent only picks. It never gets a function it can call freely. On each turn it sees a short list
+of allowed steps, and the Workflow checks its pick against fixed rules before anything runs.
 
 ```mermaid
 flowchart TD
-    G["public goal + current evidence + eligible tools"] --> D["bounded agent decision"]
-    D --> W["deterministic Temporal Workflow validates"]
-    W -->|valid| A["business Activity"]
-    W -->|invalid| R["stop, and undo<br/>the finished steps"]
-    A --> O["outcome record or reconciliation"]
-    O --> P["prove success, continue, or compensate"]
+    G["The goal, what happened so far,<br/>and the steps allowed now"] --> D["The agent picks one step"]
+    D --> W["The Workflow<br/>checks the pick"]
+    W -->|"allowed"| A["The step runs"]
+    W -->|"not allowed"| R["Stop, and undo<br/>the finished steps"]
+    A --> O["Write down the result,<br/>or ask the service<br/>what happened"]
+    O --> P["Next step, done and<br/>checked, or undo"]
 ```
 
-No probability model or Markov decision process is required. The LLM only needs to choose a tool
-and produce arguments within a constrained schema. The hard transaction guarantees remain ordinary,
-testable code.
+So the model only has to pick a step and fill in its inputs. Everything that must always be right,
+such as the order of the undo, is ordinary code that you can test.
 
 ## When to use something else
 
