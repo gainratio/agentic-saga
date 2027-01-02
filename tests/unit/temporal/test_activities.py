@@ -342,6 +342,18 @@ async def test_a_run_may_ask_for_what_its_worker_allows_or_less(
     assert len(driver.calls) == 1
 
 
+async def test_a_run_that_has_begun_is_not_refused_when_its_new_worker_allows_less() -> None:
+    driver = RecordingAgent()
+    budget = _budget().model_copy(update={"turn_limit": 1, "tool_call_limit": 1})
+    activities = TemporalActivities(driver, _registry(RecordingEffectAdapter(None)), budget)
+    request = _decision_request()
+    begun = request.state.model_copy(update={"total_event_count": 2})
+
+    await activities.decide(request.model_copy(update={"state": begun}))
+
+    assert len(driver.calls) == 1
+
+
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
     [("charge", {"amount": "1.00 USD"}), ("charge", {"amount": 1, "note": "x"}), ("refund", {})],

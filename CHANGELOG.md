@@ -10,6 +10,9 @@ Runs that were started on 0.2.0 carry on with this version. You do not have to l
 first. One exception: a question that the agent is being asked at the moment the old worker stops
 still gets only its one try.
 
+Update your workers first, then the programs that start runs. A 0.2.0 worker cannot read a run that
+was started by this version. Such a run waits until an updated worker picks it up.
+
 ### Fixed
 
 - **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each
