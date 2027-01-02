@@ -114,8 +114,8 @@ the provider what happened. So every provider must recognize a repeated operatio
 doesn't can charge or refund twice.
 
 Every side-effecting tool needs that stable ID as its idempotency key, a typed receipt, a
-reconciliation that gives the provider's own answer, and its own timeout under 30 seconds. Do not
-report "no effect" unless you are sure. The
+reconciliation that gives the provider's own answer, and its own timeout, shorter than the 60 seconds
+a step may take (30 in version 0.2.0). Do not report "no effect" unless you are sure. The
 [integration guide](docs/integration.md#when-something-goes-wrong) says what happens when a step or an
 undo fails.
 
@@ -123,8 +123,8 @@ undo fails.
 
 A Workflow Query is read-only. A human decision enters through a typed, validated Workflow Update.
 The surrounding application must authenticate the person, authorize access to that Saga, bind the
-decision to the current event sequence and operation, and reject stale or replayed decisions. Send
-one decision at a time: in version 0.2.0, a second one that arrives while the first is being checked
+decision to the current event sequence and operation, and reject stale or replayed decisions. If two
+decisions arrive at once, the first counts and the second is refused. In version 0.2.0 the second one
 jams the job ([how to free it](docs/operations.md#two-approvals-at-once)). Temporal messaging is not
 the application's identity provider.
 

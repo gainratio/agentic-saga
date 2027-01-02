@@ -106,7 +106,7 @@ The file has seven numbered blocks. Here is what each one is for:
 | 3. Registry | One `EffectToolDefinition` per changing step, with `compensate_with` naming its undo | The library knows how to undo each step |
 | 4. Workflow tools | `WorkflowTool` entries: order (`prerequisites`), undo pairing, which read proves success | The workflow only offers steps whose prerequisites are done |
 | 5. Agent | An `AgentDriver` with `next_action(observation, available_tools)` | Picks one of the offered steps, or says it is finished |
-| 6. Goal and limits | `SagaGoal`, `ExecutionBudget`, `SagaWorkflowInput` | Caps turns and tool calls; the agent cannot exceed them |
+| 6. Goal and limits | `SagaGoal`, `ExecutionBudget`, `SagaWorkflowInput` | Caps turns and tool calls. The agent can't exceed them, and a job that asks for more than the budget fails before its first step |
 | 7. Run | `TemporalActivities`, `build_worker`, `start_saga` | Starts a worker and the workflow, and waits for the result |
 
 A few rules the example follows that are easy to miss:
@@ -125,8 +125,8 @@ A few rules the example follows that are easy to miss:
   really can't check the result, set `require_terminal_proof=False` on `SagaWorkflowInput`.
 - **Every step that changes something needs an undo.** `WorkflowTool` refuses one without it.
 - **Give the job at least one more turn than it has steps** (`max_agent_turns`). Saying "I'm
-  finished" takes a turn too. If the turns run out first, everything is undone, even when the last
-  check passed.
+  finished" takes a turn too. If the turns run out first, everything is undone, unless the last check
+  has passed. In 0.2.0 it is undone even then.
 - **Make the `saga_id` from your order number,** for example
   `"saga_" + hashlib.sha256(order_id.encode()).hexdigest()`. Then Temporal refuses to start the same
   order twice, for as long as it keeps the finished job. It refuses an order that was undone too. To
@@ -218,10 +218,11 @@ Look the step up by its ID and return one of these:
 - `ReconcilePending`: it is still being worked on.
 - `ReconcileConflict` or `ReconcileUnsupported`: you can't tell.
 
-If your service does not recognize repeated IDs, give the call a timeout under 30 seconds, catch the
-error inside `execute`, and return `OutcomeUnknown(correlation="no reply")` from
-`agentic_saga.contracts.outcomes`. Then the library calls `reconcile` right away and doesn't send
-the step again. That covers a lost reply, but not a crash.
+If your service does not recognize repeated IDs, give the call its own timeout, shorter than the 60
+seconds a step may take (30 in 0.2.0). Catch the error inside `execute`, and return
+`OutcomeUnknown(correlation="no reply")` from `agentic_saga.contracts.outcomes`. Then the library
+calls `reconcile` right away and doesn't send the step again. That covers a lost reply, but not a
+crash.
 
 **3. Return what the undo needs,** such as the payment reference:
 `EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets it from the step's result.
@@ -239,32 +240,52 @@ The library cleans that result first, so in 0.2.0:
 **4. When the service says no, return `NoEffectConfirmed`,** for example
 `NoEffectConfirmed(reason="card declined")`. If you raise an error instead, the step is sent again.
 
+If the service is only busy, as with a 429 ("too many requests"), add `try_again=True`. Then the same
+step is sent again after a wait, and nothing is undone. Use it only when you are sure that nothing has
+happened. This is on `main`, but not in 0.2.0.
+
 ### When something goes wrong
 
-This is what version 0.2.0 does. A step fails when its code raises an error or takes longer than 30
-seconds.
+This is what the `main` branch does. It is not released yet, and the [changelog](../CHANGELOG.md) says
+what version 0.2.0 does differently. A step or a question fails when its code raises an error or takes
+longer than 60 seconds.
 
 | What happens | What the job does |
 | --- | --- |
-| A step fails | Sends it once more with the same ID, a second later. If that fails too, calls your `reconcile` |
+| A step fails | Sends it once more with the same ID, a second later. If that fails too, or is turned down, calls your `reconcile` |
 | A step returns `OutcomeUnknown`, or `PartialEffectConfirmed` (only part of it happened) | Calls your `reconcile`, without sending the step again |
 | `reconcile` says the step happened | Carries on |
 | `reconcile` says it did not happen | Undoes the finished steps |
 | `reconcile` can't tell, says it is pending, or fails itself | Undoes the finished steps and ends as `human_required`. It doesn't ask again, and nobody can pick the job up, so check that step yourself |
 | The service refuses the step (`NoEffectConfirmed`) | Undoes the finished steps |
-| A check fails twice, a second apart, or doesn't return `verified: true` | Undoes the finished steps |
-| The AI can't be reached, picks a step that isn't allowed, sends bad input, says it is finished too early, or runs out of turns or tool calls | Undoes the finished steps. It doesn't ask the AI again |
+| The service is busy (`NoEffectConfirmed` with `try_again=True`) | Sends the step again for about ten minutes, then undoes the finished steps |
+| A check fails | Asks again for about ten minutes, then undoes the finished steps |
+| A check doesn't return `verified: true` | Undoes the finished steps |
+| The AI can't be reached, picks a step that isn't allowed, or sends bad input | Asks it again for about ten minutes, then undoes the finished steps |
+| The AI says it is finished too early, or runs out of turns or tool calls | Undoes the finished steps |
+| Everything is done and the last check has passed, but the AI doesn't say so | Nothing is undone. The job ends as `succeeded_verified` |
 | The worker crashes or is replaced during a step | The same as a step that fails |
-| The worker crashes or is replaced while the AI is choosing | The same as an AI that can't be reached |
+| The worker crashes or is replaced while the AI is choosing | The next worker asks the AI again |
 | An undo fails | Sends it once more with the same ID, a second later, then calls `reconcile`. If that doesn't confirm the undo, the job waits at `human_required` for a person |
 | The service refuses an undo | The job waits at `human_required` for a person right away |
+| The service is busy when an undo is sent | Sends it again for about ten minutes, then waits for a person |
+
+**"About ten minutes"** means: after 1, 2, 4, 8, 16, and 32 seconds, and then once a minute. That is up
+to 16 calls for one step, and your AI provider may charge for each. When every call runs into its 60
+seconds, it takes about 26 minutes. You can change both numbers on `SagaWorkflowInput`:
+`patience_seconds=600`, where 0 means "ask only once", and `call_timeout_seconds=60`.
+
+**Without a check,** nobody can tell whether the work is complete. So with
+`require_terminal_proof=False`, a job that stops early keeps its work only if every required step is
+done and none of them could be taken again (`max_calls`).
 
 When everything is undone, the job ends as `compensated_verified`. If no step had finished yet, it
 ends as `aborted_clean`, or as `human_required` if the AI failed or a step's result is unknown.
 
 A person who steps in can only confirm that they did the undo by hand. They can't ask for another
 try. Your app reads the job with `query_saga_state` and sends the approval with
-`resolve_human_compensation`, including a reference that starts with `authz_`. The code is in
+`resolve_human_compensation`, including a reference that starts with `authz_`. If two people answer at
+once, the first answer counts and the second is refused. The code is in
 [When a job waits for a person](operations.md#when-a-job-waits-for-a-person).
 
 ## 5. Pick who chooses the next step

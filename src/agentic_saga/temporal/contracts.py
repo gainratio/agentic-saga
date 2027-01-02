@@ -369,6 +369,13 @@ class SagaWorkflowInput(_Contract):
     # reach succeeded_verified. A manifest that genuinely cannot prove success
     # opts out explicitly, and the start event records that choice.
     require_terminal_proof: bool = True
+    # How long one call to the agent or to a tool may take before it counts as unanswered. Most
+    # services give up on a request sooner, and a Worker that died is noticed after this long.
+    call_timeout_seconds: int = Field(default=60, strict=True, ge=1, le=3_600)
+    # How long to keep asking when the agent, a read or a busy provider has no answer. It counts
+    # the waits between two tries (1, 2, 4 ... then every 60 seconds), so time without a Worker
+    # is free. Ten minutes outlasts an ordinary restart, deploy or rate limit.
+    patience_seconds: int = Field(default=600, strict=True, ge=0, le=86_400)
 
     @model_validator(mode="after")
     def require_unique_tools(self) -> Self:
@@ -462,6 +469,9 @@ class ToolActivityRequest(_Contract):
         if request is None:
             raise ValueError("tool activity request is absent")
         return request.tool_name
+
+    def is_read(self) -> bool:
+        return self.forward is not None and self.forward.declared_kind == "read"
 
 
 class ToolActivityResult(_Contract):

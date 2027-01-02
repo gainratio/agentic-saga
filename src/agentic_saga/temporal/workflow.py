@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import cast
 
@@ -39,9 +41,19 @@ AGENT_DECISION_ACTIVITY = "agentic_saga.decide"
 BUSINESS_TOOL_ACTIVITY = "agentic_saga.execute_tool"
 RECONCILIATION_ACTIVITY = "agentic_saga.reconcile"
 HUMAN_RESOLUTION_ACTIVITY = "agentic_saga.verify_human_resolution"
-_TIMEOUT = timedelta(seconds=30)
-_AGENT_RETRY = RetryPolicy(maximum_attempts=1)
+LIMITS_TOO_HIGH = "LimitsTooHigh"
+PROVIDER_BUSY = "provider_busy"
+# The waits between two tries: 1, 2, 4 ... seconds, then a minute each. A minute is soon enough for
+# a person waiting for an order, and no burden on a service that is just getting back up.
+_FIRST_WAIT_SECONDS = 1
+_WAITS_GROW_BY = 2
+_LONGEST_WAIT_SECONDS = 60
+_ONE_TRY = RetryPolicy(maximum_attempts=1)
 _TOOL_RETRY = RetryPolicy(maximum_attempts=2)
+# What 0.3.0 does differently. A run that already went the old way must replay that way, and
+# Temporal tells the two apart by these names.
+_FINISHED_WORK_STANDS = "finished-work-stands"  # It was undone when the agent went silent.
+_LATE_ANSWERS_ARE_TOLD = "late-answers-are-told"  # The run closed while one was being checked.
 
 
 @workflow.defn(name="agentic_saga.workflow")
@@ -61,7 +73,14 @@ class AgenticSagaWorkflow:
     @workflow.run
     async def run(self, saga: SagaWorkflowInput) -> WorkflowState:
         self._start(saga)
-        for _ in range(saga.max_agent_turns):
+        state = await self._run_turns(saga.max_agent_turns)
+        # Somebody whose approval came too late still gets told so before the run closes.
+        if not workflow.all_handlers_finished() and workflow.patched(_LATE_ANSWERS_ARE_TOLD):
+            await workflow.wait_condition(workflow.all_handlers_finished)
+        return state
+
+    async def _run_turns(self, limit: int) -> WorkflowState:
+        for _ in range(limit):
             terminal = await self._run_turn()
             if terminal is not None:
                 return terminal
@@ -83,7 +102,10 @@ class AgenticSagaWorkflow:
     async def _decide_or_none(self) -> Finish | ToolCall | object | None:
         try:
             return await self._decide()
-        except ActivityError:
+        except ActivityError as error:
+            cause = error.cause
+            if isinstance(cause, ApplicationError) and cause.type == LIMITS_TOO_HIGH:
+                raise cause from None
             return None
 
     @workflow.query
@@ -99,6 +121,7 @@ class AgenticSagaWorkflow:
                 type="HumanResolutionRejected",
                 non_retryable=True,
             )
+        self.validate_resolution(resolution)  # Somebody else may have answered during the check.
         self._journal = self._journal.resolve_unresolved(
             resolution.operation_id, resolution.receipt
         )
@@ -109,11 +132,11 @@ class AgenticSagaWorkflow:
     @resolve_compensation.validator
     def validate_resolution(self, resolution: HumanCompensationResolution) -> None:
         if self._state().status is not SagaStatus.HUMAN_REQUIRED:
-            raise ValueError("workflow is not waiting for a human resolution")
+            raise _refusal("This run is not waiting for a person.")
         if resolution.based_on_event_seq != len(self._state().events):
-            raise ValueError("human resolution is stale")
+            raise _refusal("The run has moved on. Read its state again before you decide.")
         if not self._journal.can_resolve(resolution.operation_id):
-            raise ValueError("resolution does not match unresolved compensation")
+            raise _refusal("The run is not waiting for a decision on this operation.")
 
     def _start(self, saga: SagaWorkflowInput) -> None:
         self._input = saga
@@ -142,8 +165,8 @@ class AgenticSagaWorkflow:
             AGENT_DECISION_ACTIVITY,
             request,
             result_type=AgentDecisionResult,
-            start_to_close_timeout=_TIMEOUT,
-            retry_policy=_AGENT_RETRY,
+            start_to_close_timeout=self._call_limit(),
+            retry_policy=self._patient_retry(),
             activity_id=f"agent-decision-{request.saga_seq}",
         )
         return cast(AgentDecisionResult, result).proposal
@@ -300,9 +323,13 @@ class AgenticSagaWorkflow:
         return await self._compensate()
 
     async def _stop(self, reason: str) -> WorkflowState:
-        if not self._journal.entries:
+        """End a run that its agent did not finish. Work that is surely done stands."""
+        stands = self._is_surely_done() and workflow.patched(_FINISHED_WORK_STANDS)
+        if not stands and not self._journal.entries:
             return self._require_human(reason)
         self._record_event("guard_rejected", cast(JsonObject, {"reason_code": reason}))
+        if stands:
+            return self._set_status(SagaStatus.SUCCEEDED_VERIFIED)
         return await self._compensate()
 
     async def _compensate(self) -> WorkflowState:
@@ -379,12 +406,24 @@ class AgenticSagaWorkflow:
         self._human_resolved = False
 
     async def _execute_tool(self, request: ToolActivityRequest) -> ToolActivityResult:
+        """Send one request. While its provider is only busy nothing happened, so send it again."""
+        for wait in _growing_waits(self._saga().patience_seconds):
+            result = await self._send(request)
+            if result.reason_code != PROVIDER_BUSY:
+                return result
+            try:
+                await workflow.sleep(wait, summary=f"{request.tool_name()}: the provider is busy")
+            except asyncio.CancelledError:
+                return result  # Somebody stopped the run. This one did not happen.
+        return await self._send(request)
+
+    async def _send(self, request: ToolActivityRequest) -> ToolActivityResult:
         result = await workflow.execute_activity(
             BUSINESS_TOOL_ACTIVITY,
             request,
             result_type=ToolActivityResult,
-            start_to_close_timeout=_TIMEOUT,
-            retry_policy=_TOOL_RETRY,
+            start_to_close_timeout=self._call_limit(),
+            retry_policy=self._patient_retry() if request.is_read() else _TOOL_RETRY,
             activity_id=request.identity().operation_id,
         )
         return cast(ToolActivityResult, result)
@@ -396,8 +435,8 @@ class AgenticSagaWorkflow:
             RECONCILIATION_ACTIVITY,
             request,
             result_type=ReconciliationActivityResult,
-            start_to_close_timeout=_TIMEOUT,
-            retry_policy=_AGENT_RETRY,
+            start_to_close_timeout=self._call_limit(),
+            retry_policy=_ONE_TRY,
             activity_id=f"reconcile-{request.correlation_id}",
         )
         return cast(ReconciliationActivityResult, result)
@@ -422,8 +461,8 @@ class AgenticSagaWorkflow:
             HUMAN_RESOLUTION_ACTIVITY,
             request,
             result_type=HumanResolutionVerificationResult,
-            start_to_close_timeout=_TIMEOUT,
-            retry_policy=_AGENT_RETRY,
+            start_to_close_timeout=self._call_limit(),
+            retry_policy=_ONE_TRY,
         )
         return cast(HumanResolutionVerificationResult, result)
 
@@ -551,6 +590,18 @@ class AgenticSagaWorkflow:
         proofs_fresh = proofs.issubset(self._fresh_proofs)
         return tools_ready and proofs_fresh
 
+    def _is_surely_done(self) -> bool:
+        """Whether nothing is missing, although the agent never said so."""
+        proven = bool(self._proof_requirements())
+        return self._terminal_ready() and (proven or not self._may_repeat_a_step())
+
+    def _may_repeat_a_step(self) -> bool:
+        """Whether a step could be taken once more: one parcel booked where three are allowed."""
+        return any(
+            tool.kind == "effect" and 0 < self._tool_calls.get(tool.name, 0) < tool.max_calls
+            for tool in self._saga().tools
+        )
+
     def _required_tool(self, name: str) -> WorkflowTool:
         tool = self._tool(name)
         if tool is None:
@@ -562,6 +613,19 @@ class AgenticSagaWorkflow:
             raise RuntimeError("workflow state is not initialized")
         return self._state_value
 
+    def _call_limit(self) -> timedelta:
+        return timedelta(seconds=self._saga().call_timeout_seconds)
+
+    def _patient_retry(self) -> RetryPolicy:
+        """Ask again and again: for calls that change nothing, so that asking twice is harmless."""
+        waits = sum(1 for _ in _growing_waits(self._saga().patience_seconds))
+        return RetryPolicy(
+            initial_interval=timedelta(seconds=_FIRST_WAIT_SECONDS),
+            backoff_coefficient=_WAITS_GROW_BY,
+            maximum_interval=timedelta(seconds=_LONGEST_WAIT_SECONDS),
+            maximum_attempts=1 + waits,
+        )
+
     def _saga(self) -> SagaWorkflowInput:
         if self._input is None:
             raise RuntimeError("workflow input is not initialized")
@@ -572,6 +636,19 @@ class AgenticSagaWorkflow:
         if result.outcome == "succeeded" and result.receipt is not None:
             return CompensationActivityResult.succeeded(result.receipt)
         return CompensationActivityResult.unresolved(cast(str, result.reason_code))
+
+
+def _growing_waits(patience_seconds: int) -> Iterator[int]:
+    """Yield one wait after the other until they fill the patience."""
+    waited, wait = 0, _FIRST_WAIT_SECONDS
+    while waited < patience_seconds:
+        yield wait
+        waited += wait
+        wait = min(_WAITS_GROW_BY * wait, _LONGEST_WAIT_SECONDS)
+
+
+def _refusal(message: str) -> ApplicationError:
+    return ApplicationError(message, type="HumanResolutionStale", non_retryable=True)
 
 
 def _event_details(

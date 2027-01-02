@@ -7,8 +7,8 @@ automatically, last one first. A job waits for a person only when an undo can't 
 
 This page is for the people who keep it running. It says what Agentic Saga takes care of, what
 Temporal takes care of, and what is left to you. Before you go live, also read
-[When something goes wrong](integration.md#when-something-goes-wrong). It says what v0.2.0 does when a
-step, an undo, a worker, or the AI fails, and what it can't do yet.
+[When something goes wrong](integration.md#when-something-goes-wrong). It says what happens when a
+step, an undo, a worker, or the AI fails, and what the library can't do yet.
 
 ## Runtime modes
 
@@ -58,7 +58,7 @@ a current, typed, eligible proposal.
 ## Effect-delivery contract
 
 Activities execute at least once. A timeout can occur after the provider accepted an operation but
-before the Worker recorded the response. When that happens, v0.2.0 sends the same request once more
+before the Worker recorded the response. Then the Workflow sends the same request once more
 with the same operation ID. Temporal durability cannot make a payment, reservation, booking, or email
 exactly once.
 
@@ -67,12 +67,12 @@ Every side-effecting adapter must provide:
 1. a stable idempotency key for the logical operation;
 2. a typed receipt containing the provider reference needed to compensate;
 3. reconciliation by that stable identity;
-4. its own timeout, shorter than the 30 seconds the Workflow allows a step; and
+4. its own timeout, shorter than the 60 seconds the Workflow allows a step (30 in v0.2.0); and
 5. a clear answer when the provider refuses a command (`NoEffectConfirmed`), instead of an error.
 
-If the second request fails too, the Workflow reconciles once. If the provider proves success, the
-job continues from the confirmed receipt. If it proves no effect, or can't prove either, the Workflow
-undoes the finished steps.
+If the second request fails too, or is turned down, the Workflow reconciles once. If the provider
+proves success, the job continues from the confirmed receipt. If it proves no effect, or can't prove
+either, the Workflow undoes the finished steps.
 
 ## When a job waits for a person
 
@@ -80,12 +80,13 @@ When the goal can't be reached any more, the Workflow automatically compensates 
 reverse dependency order. In plain words: it undoes the finished steps, last one first. That is how a
 job normally fails, and nobody has to do anything.
 
-A job waits for a person in one case: when it can't confirm an undo. In v0.2.0 an undo that fails is
-sent once more, a second later, and then looked up once. So a payment service that is down for a few
-seconds is enough to leave a job waiting. If the service refuses the undo, the job waits at once.
+A job waits for a person in one case: when it can't confirm an undo. An undo that fails is sent once
+more, a second later, and then looked up once. So a payment service that is down for a few seconds is
+enough to leave a job waiting. If the service refuses the undo, the job waits at once. Only when your
+adapter says that the service is busy (`try_again=True`) is the undo sent again, for about ten minutes.
 
 A job can also end as `human_required`, when a step's result stays unknown or the agent fails before
-anything was done. In v0.2.0 that job is closed, and no Update can resume it. Look the step up at the
+anything was done. That job is closed, and no Update can resume it. Look the step up at the
 provider and settle it there.
 
 ### Confirm an undo
@@ -126,11 +127,15 @@ working one: `verify_support_lead_resolution` in
 
 ### Two approvals at once
 
-**Send one approval at a time.** In v0.2.0 a second approval that arrives while the first is still
-being checked, such as a double click, jams the job. Its state can't be read any more, and restarting
-the Worker doesn't help. So disable the button after the first click, and let one person answer.
+The first one counts. The second is refused with the error type `HumanResolutionStale`, and the job
+carries on. Show that person the new state of the job.
 
-To free a jammed job, take it back to just before the first approval. This uses the
+**Version 0.2.0 can't do this yet.** There, a second approval that arrives while the first is still
+being checked, such as a double click, jams the job. Its state can't be read any more. So disable the
+button after the first click, and let one person answer.
+
+To free a jammed job, give it a Worker from the `main` branch: the job then carries on by itself. If
+you can't do that, take the job back to just before the first approval. This uses the
 [Temporal CLI](https://docs.temporal.io/cli), and `ID` is the `saga_id`:
 
 1. List what happened with `temporal workflow show --workflow-id ID`.
@@ -171,8 +176,9 @@ the Temporal Web UI is not permission to decrypt private business payloads.
    export, backup policy, and alerts.
 2. **Deploy compatible Workers.** Pin the application artifact and task queue. Replay representative
    retained histories before rollout. Use Temporal's supported Worker/versioning strategy when a
-   change would alter Workflow commands. In v0.2.0, replacing a Worker while an agent is choosing
-   ends that job and undoes its finished steps, so deploy when few jobs are running.
+   change would alter Workflow commands. Update the Workers first, then the programs that start jobs.
+   You can replace a Worker while an agent is choosing: the next Worker asks it again. In v0.2.0 that
+   ends the job and undoes its finished steps, so deploy it when few jobs are running.
 3. **Inject secrets into Activities.** Resolve OpenRouter and provider credentials from the
    deployment secret manager. Never pass them through Workflow history.
 4. **Observe.** Alert on failed Activities, compensation failures, every job at `human_required`
@@ -207,7 +213,10 @@ recorded demo make no paid model call.
 - External effects are not atomic with Temporal history.
 - Exactly-once business behavior depends on provider idempotency and reconciliation.
 - A human pause has no automatic recovery-time objective.
-- Agentic Saga does not meter provider money or enforce account spend.
+- Agentic Saga does not meter provider money or enforce account spend. An AI model that doesn't answer
+  can be called up to 16 times for one step, or 32 times through Pydantic AI.
+- A service that is busy for long makes a job's history longer: 11 events for each wait, 165 in ten
+  minutes. Temporal allows 51,200 events in one job.
 - The Flight Recorder is loopback-only and not a multi-user operations console.
 - The library does not operate Temporal or secure the host application's Activities.
 

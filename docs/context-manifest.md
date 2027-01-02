@@ -181,13 +181,16 @@ All four manifest budgets are positive and bounded:
 - `token_limit`: divided by `turn_limit`, the most output tokens a model connected through Pydantic AI
   may use in one turn.
 
-These numbers are shown to the agent. They don't stop a job in version 0.2.0. The Workflow enforces
-only the limits on `SagaWorkflowInput`, so copy yours over, as both examples do:
+These numbers are shown to the agent. A job that asks for more turns or tool calls than the first two
+allow fails before its first step. So copy them over, as both examples do:
 
 ```python
 max_agent_turns=context.budget.turn_limit,
 max_tool_calls=context.budget.tool_call_limit,
 ```
+
+In 0.2.0 these two don't stop a job. The other two are shares for one turn. Nobody adds up what a whole
+job has used, and a question that is asked again may use its share again.
 
 Provider account spend limits and end-to-end Workflow timeouts remain application and infrastructure
 responsibilities.
