@@ -19,10 +19,13 @@ was started by this version. Such a run waits until an updated worker picks it u
 
 ### Fixed
 
-- **A short problem no longer undoes good work.** In 0.2.0 the agent was asked only once for each
-  step. One "too many requests", a dropped connection, a wrong argument, a crash or a deploy at that
-  moment, and the finished steps were undone. Now the agent is asked again, with growing waits that
-  add up to ten minutes. A step that only reads something is asked again in the same way.
+- **A short problem with the agent no longer undoes good work.** In 0.2.0 the agent was asked only
+  once for each step. One "too many requests", a dropped connection, a wrong argument, a crash or a
+  deploy at that moment, and the finished steps were undone. Now the agent is asked again, with
+  growing waits that add up to ten minutes. A step that only reads something is asked again in the
+  same way. This does not hold yet for a step that changes something: it gets two requests, a second
+  apart, as in 0.2.0. If both fail, or the first fails and the second is told "too many requests",
+  the library asks your `reconcile`. When that finds nothing, a paid order is still refunded.
 - **Work that is finished and checked stays finished.** When every step is done and its proof is
   fresh, the run ends as `succeeded_verified`, even if the agent then goes silent, uses up its turns
   or picks a step that is not allowed. The run's `guard_rejected` event says which of these it was.
@@ -60,7 +63,8 @@ was started by this version. Such a run waits until an updated worker picks it u
   sent a second time before the run asks what happened.
 - **The docs now say what happens when something goes wrong.** They said that a lost reply is looked up
   before anything is sent again. In fact the same request is sent once more, with the same ID, and the
-  lookup comes after that. See
+  lookup comes after that. So a provider that does not recognise the ID charges twice, or refunds
+  twice. That also happens when a worker is killed in the middle of a step. See
   [When something goes wrong](docs/integration.md#when-something-goes-wrong).
 
 ### Added
@@ -71,7 +75,9 @@ was started by this version. Such a run waits until an updated worker picks it u
   answer. `0` means ask only once. That is stricter than 0.2.0, which tried a read twice: with `0`,
   one failed read of the proof undoes a paid order.
 - `NoEffectConfirmed(reason=..., try_again=True)`: how an adapter says "nothing happened, the
-  provider is only busy". The same request is sent again after a wait, and nothing is undone.
+  provider is only busy". The same request is sent again after a wait, and nothing is undone. This
+  is about a first request. When the first one got no answer, "busy" to the second one does not say
+  what became of it, and your `reconcile` is asked (see above).
 
 ### Changed
 
