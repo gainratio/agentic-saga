@@ -138,17 +138,16 @@ The task: let the trip example finish successfully when the trip confirmation pa
    `FakeTripCheck` and return `TripCheck(verified=self.confirmed)`; pass `confirmed` through
    `build_registry(...)`; and give `run_trip` a keyword-only `confirmed: bool = False`. Run the same
    command again, this time without `-k confirmation_passes`. Now every test in the file passes.
-5. Format, then run the full check:
-
-   ```bash
-   uv run ruff format .
-   uv run poe gate
-   ```
+5. Format your code: `uv run ruff format .`
+6. [The guide](integration.md#2-the-smallest-complete-program) shows `build_registry` and the lines
+   that start the job. Copy your new versions of both into it. A test checks that the guide and the
+   example match.
+7. Run the full check: `uv run poe gate`
 
 Other changes follow the same loop. Workflow behavior gets a test in `tests/unit/temporal/` or
 `tests/integration/temporal/`, or a new scenario in `tests/bdd/features/ecommerce_saga.feature`.
-If you change the README, `tests/test_readme_contract.py` checks its section order, example output,
-and links, so update it in the same change.
+If you change the README, `tests/test_readme_contract.py` checks its length, its sections, its code,
+and its links, so update it in the same change.
 
 ## 6. Changing the web UI
 

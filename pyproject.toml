@@ -134,6 +134,10 @@ max-complexity = 5
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["PLR2004", "S101", "S603", "S607"]
 
+[tool.ruff.format]
+# The code in the docs is cut from the examples, and a test compares the two. Leave it as it is.
+exclude = ["*.md"]
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
