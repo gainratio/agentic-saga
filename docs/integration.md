@@ -117,7 +117,8 @@ A few rules the example follows that are easy to miss:
   `compensation_tool` on the `WorkflowTool`. They must match, or the step fails with
   `tool_contract_mismatch`.
 - **An undo step receives the forward step's arguments merged with its result,** filtered to the
-  undo step's input fields. Give the forward and undo steps compatible input models.
+  undo step's input fields. Where both have a field, the result counts. Give the forward and undo
+  steps compatible input models.
 - **Mark one check as the proof that the job worked.** Put `proof_for_success=True` on a read-only
   step that looks at the real state again. It must return `verified: true`. Anything else means the
   job is not proven, which starts the undo.
@@ -225,17 +226,23 @@ calls `reconcile` right away and doesn't send the step again. That covers a lost
 crash.
 
 **3. Return what the undo needs,** such as the payment reference:
-`EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets it from the step's result.
-The library cleans that result first, so in 0.2.0:
+`EffectConfirmed(receipt={"payment_ref": "pay_123"})`. The undo step gets this result exactly as you
+return it, together with the step's inputs. Where both have the same field, the result counts: if you
+asked for 12.00 and the service took 10.00, 10.00 is refunded. Only a value that the undo can't read,
+such as `USD` where it takes `usd`, comes from the inputs.
 
-- Don't name a field like a secret. `authorization_id`, `session_id`, and names with `token`,
-  `password`, or `secret` in them are dropped, and the undo never sees them.
-- Put letters in front of a long number, as in `pay_1234567890123456`. About one in ten numbers of
-  13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a number like that is in the
-  goal, the job doesn't even start.
-- If a result repeats one of the step's inputs, give it exactly the same value. Otherwise the undo
-  is refused.
-- Return at least one field that isn't dropped. With none left, the job gets stuck.
+Never return a password, a key, or a card number. The result stays in Temporal's history. The AI can
+read long numbers in it, and so can the company that runs the AI.
+
+This is how `main` works. Version 0.2.0 cleans the result first, so there:
+
+- A field named like a secret never reaches the undo: `authorization_id`, `session_id`, and names with
+  `token`, `password`, or `secret` in them.
+- About one in ten numbers of 13 to 19 digits looks like a card number, and becomes `[REDACTED]`. If a
+  number like that is in the goal, the job doesn't even start. So put letters in front of it, as in
+  `pay_1234567890123456`.
+- If a result repeats one of the step's inputs with another value, the undo is refused.
+- If no field is left, the job gets stuck.
 
 **4. When the service says no, return `NoEffectConfirmed`,** for example
 `NoEffectConfirmed(reason="card declined")`. If you raise an error instead, the step is sent again.

@@ -46,7 +46,9 @@ The built-in `connect_client` helper and Pydantic data converter are for public-
 - apply the same minimization to logs, traces, Queries, and the Flight Recorder.
 
 Redaction is defense in depth for projections. It does not erase values already written to
-Temporal history.
+Temporal history. It hides passwords, keys, and tokens from the agent, but not long numbers, because
+the agent may need an order number. So a card number in a goal or a receipt reaches the company that
+runs your language model. Version 0.2.0 hides it from them.
 
 ## Encrypt private data
 

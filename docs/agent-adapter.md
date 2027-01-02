@@ -151,8 +151,9 @@ This is the same for both ways to reach Jev. An answer is refused when:
 - its numbers make no sense, for example because they don't add up to 1.
 
 Your list is refused when two choices have the same ID, when it offers a step that isn't allowed now,
-or when something in it looks like a card number, a password, or a key. That last check misses a lot
-(an email address gets through), so leave private data out yourself.
+or when something in it looks like a password or a key. That last check misses a lot (an email address
+or a card number gets through), so leave private data out yourself. Version 0.2.0 also refuses a
+number that looks like a card number, which an order number can do.
 
 When an answer is refused, or a request fails or takes too long, Jev is asked again for about ten
 minutes. If no answer is good, the finished steps are undone. In 0.2.0 they are undone after the first
