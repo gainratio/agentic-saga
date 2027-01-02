@@ -3,10 +3,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal, cast
+from typing import Literal, Self, cast
 
 import pytest
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from temporalio.api.failure.v1 import Failure
 from temporalio.contrib.pydantic import pydantic_data_converter
 from temporalio.exceptions import ApplicationError
@@ -81,6 +81,39 @@ class CompensationCommand(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     charge_id: str
+
+
+class RefundInDollars(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    amount: str
+    currency: Literal["usd"]
+
+
+class RefundOfAnotherApi(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, populate_by_name=True)
+
+    amount: str = Field(alias="refundAmount")
+
+
+class PartialRefund(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    amount: int
+    charged: int
+
+    @model_validator(mode="after")
+    def refund_no_more_than_was_charged(self) -> Self:
+        if self.amount > self.charged:
+            raise ValueError("no single field is to blame")
+        return self
+
+
+class Recall(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    sent: list[str]
+    answered: list[str]
 
 
 class RecordingAgent:
@@ -174,14 +207,14 @@ class ExplodingEffectAdapter(RecordingEffectAdapter):
 
 class CompensationAdapter:
     def __init__(self) -> None:
-        self.calls: list[tuple[CompensationCommand, EffectContext]] = []
+        self.calls: list[tuple[BaseModel, EffectContext]] = []
 
-    async def execute(self, command: CompensationCommand, context: EffectContext) -> EffectOutcome:
+    async def execute(self, command: BaseModel, context: EffectContext) -> EffectOutcome:
         self.calls.append((command, context))
         return EffectConfirmed(receipt={"refunded": True})
 
     async def reconcile(
-        self, command: CompensationCommand, context: ReconcileContext
+        self, command: BaseModel, context: ReconcileContext
     ) -> ReconciliationOutcome:
         del command, context
         return ReconcileUnsupported(reason="unsupported")
@@ -219,12 +252,14 @@ def _registry(adapter: RecordingEffectAdapter) -> ToolRegistry:
     return ToolRegistry((read, _effect("charge", adapter, "refund"), _effect("refund", adapter)))
 
 
-def _compensation_registry(adapter: CompensationAdapter) -> ToolRegistry:
+def _compensation_registry(
+    adapter: CompensationAdapter, input_model: type[BaseModel] = CompensationCommand
+) -> ToolRegistry:
     refund = EffectToolDefinition(
         name="refund",
         definition_version="1",
         command_schema_version="1",
-        input_model=CompensationCommand,
+        input_model=input_model,
         adapter=adapter,
         capabilities=_capabilities(),
         compensate_with=None,
@@ -566,15 +601,26 @@ async def test_compensation_command_uses_receipt_and_drops_forward_only_fields()
     assert adapter.calls[0][0] == CompensationCommand(charge_id="charge_1")
 
 
-async def test_compensation_fails_closed_when_receipt_lacks_required_field() -> None:
+@pytest.mark.parametrize(
+    ("undo", "receipt"),
+    [
+        (CompensationCommand, {"provider_reference": "no charge_id"}),
+        (PartialRefund, {"charged": 5}),
+    ],
+    ids=["a field is missing", "a rule about two fields is broken"],
+)
+async def test_compensation_fails_closed_when_it_cannot_be_filled_in(
+    undo: type[BaseModel], receipt: JsonObject
+) -> None:
     adapter = CompensationAdapter()
-    activities = TemporalActivities(RecordingAgent(), _compensation_registry(adapter), _budget())
+    registry = _compensation_registry(adapter, undo)
+    activities = TemporalActivities(RecordingAgent(), registry, _budget())
     request = CompensationActivityRequest(
         identity=_identity(Direction.COMPENSATION),
         tool_name="refund",
         arguments={"amount": 7},
         compensates_operation_id=_identity(Direction.FORWARD).operation_id,
-        forward_receipt={"provider_reference": "missing_charge_id"},
+        forward_receipt=receipt,
     )
 
     result = await activities.execute_tool(ToolActivityRequest(compensation=request))
@@ -612,6 +658,60 @@ async def test_a_receipt_that_differs_from_the_arguments_does_not_stop_an_undo(
     assert result.outcome == "succeeded"
     assert command == CompensationCommand(charge_id=charge_id)
     assert context.forward_receipts == (receipt,)
+
+
+_LONG_LETTER = ["x" * 16_000] * 3
+
+
+@pytest.mark.parametrize(
+    ("arguments", "receipt", "command"),
+    [
+        (
+            {"amount": "12.00", "currency": "usd"},
+            {"amount": "10.00", "currency": "USD"},
+            RefundInDollars(amount="10.00", currency="usd"),
+        ),
+        (
+            {"refundAmount": "12.00"},
+            {"refundAmount": "10.00"},
+            RefundOfAnotherApi(refundAmount="10.00"),
+        ),
+        (
+            {"amount": "12.00"},
+            {"amount": "10.00"},
+            RefundOfAnotherApi(refundAmount="10.00"),
+        ),
+        (
+            {"sent": _LONG_LETTER},
+            {"answered": _LONG_LETTER},
+            Recall(sent=_LONG_LETTER, answered=_LONG_LETTER),
+        ),
+    ],
+    ids=[
+        "a value it cannot read",
+        "a field's name in JSON",
+        "a field's name in Python",
+        "too long for one receipt",
+    ],
+)
+async def test_an_undo_is_filled_in_field_by_field(
+    arguments: JsonObject, receipt: JsonObject, command: BaseModel
+) -> None:
+    adapter = CompensationAdapter()
+    registry = _compensation_registry(adapter, type(command))
+    activities = TemporalActivities(RecordingAgent(), registry, _budget())
+    request = CompensationActivityRequest(
+        identity=_identity(Direction.COMPENSATION),
+        tool_name="refund",
+        arguments=arguments,
+        compensates_operation_id=_identity(Direction.FORWARD).operation_id,
+        forward_receipt=receipt,
+    )
+
+    result = await activities.execute_tool(ToolActivityRequest(compensation=request))
+
+    assert result.outcome == "succeeded"
+    assert [called for called, _ in adapter.calls] == [command]
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Set
 from typing import Never, cast
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -241,17 +242,27 @@ def _reconciliation_command(
 def _undo_command(registry: ToolRegistry, undo: CompensationActivityRequest) -> BaseModel | None:
     """Fill in the undo from the step's arguments and its receipt.
 
-    Where the two differ the receipt counts, because it is what the provider said. Only if the undo
-    can't read that, ``"USD"`` for ``"usd"`` say, it gets the argument the step itself accepted.
+    Where the two differ the receipt counts, because it is what the provider said. Only a field that
+    the undo can't read, ``"USD"`` for ``"usd"`` say, is taken from the step's arguments instead.
     """
-    arguments, receipt = thaw_json_object(undo.arguments), thaw_json_object(undo.forward_receipt)
-    fields = registry.definition(undo.tool_name).input_model.model_fields
-    for values in (arguments | receipt, receipt | arguments):
-        known = _JSON_OBJECT.validate_python({key: values[key] for key in fields if key in values})
-        command = _command_or_none(registry, undo.tool_name, known)
-        if command is not None:
-            return command
-    return None
+    names = _field_names(registry.definition(undo.tool_name).input_model)
+    values = _only(names, {**undo.arguments, **undo.forward_receipt})
+    try:
+        return _validated_command(registry, undo.tool_name, values)
+    except ValidationError as error:
+        unreadable = {str(detail["loc"][0]) for detail in error.errors() if detail["loc"]}
+    values = {**values, **_only(unreadable, undo.arguments)}
+    return _command_or_none(registry, undo.tool_name, values)
+
+
+def _field_names(model: type[BaseModel]) -> Set[str]:
+    """Name the fields as Python code does, and as JSON does where they have an alias."""
+    in_json: dict[str, object] = model.model_json_schema().get("properties", {})
+    return model.model_fields.keys() | in_json.keys()
+
+
+def _only(names: Set[str], values: JsonObject) -> JsonObject:
+    return {name: values[name] for name in names & values.keys()}
 
 
 def _reconciliation_identity(request: ReconciliationActivityRequest) -> ActivityIdentity:

@@ -44,8 +44,12 @@ was started by this version. Such a run waits until an updated worker picks it u
   In 0.2.0 a field whose name looks like a secret (`authorization_id`, `session_id`) was left out,
   and an undo step that needs it was never called. An empty receipt, or one that differs from the
   step's arguments (`USD` for `usd`), stopped the undo as well. Now the receipt counts, because it
-  is what the provider said. A run that got stuck here carries on as soon as a worker with this
-  version runs it. But what 0.2.0 left out is gone: if the undo step needs it, a person decides.
+  is what the provider said: if you ask for 12.00 and the provider takes 10.00, 10.00 is refunded.
+  Only a field that the undo step can't read is taken from the step's arguments. A run that got
+  stuck here carries on as soon as a worker with this version runs it. But what 0.2.0 left out is
+  gone: if the undo step needs it, a person decides.
+- **An undo step may use field names of its own (pydantic's `alias`).** In 0.2.0 such an undo step
+  was never called.
 - **A long order number is not taken for a card number any more.** About one in ten 16-digit numbers
   passes the check for card numbers. In 0.2.0 such a run was refused at the start, or a step got
   `[REDACTED]` instead of the number. Now only the recording hides it.
@@ -93,8 +97,10 @@ was started by this version. Such a run waits until an updated worker picks it u
   `compensations`. In 0.2.0 what looked like a secret was taken out first. So return what the undo
   step needs, and never a password, a key or a card number. To show a run to people, use
   `project_run_trace`, which hides them.
-- **The agent sees long numbers now,** because it may need them for the next step. A real card number
-  in a receipt or in what a step reads would reach your model provider, so never return one.
+- **The agent can read long numbers now, and so can the company that runs your language model.** It
+  may need an order number for its next step. This goes for the goal, for receipts and for what a
+  step reads. In 0.2.0 a number that looks like a card number was hidden from them. So never return
+  a real card number.
 - **A field that looks like a secret now shows as `[REDACTED]`** in the run's events and in what the
   agent reads. It used to be left out.
 - **An event without room for its arguments and receipt** says `"left_out": "too big to show"`. The

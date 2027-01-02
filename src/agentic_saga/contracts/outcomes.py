@@ -21,8 +21,10 @@ class EffectConfirmed(BaseModel):
 
     The undo step gets the receipt exactly as it is, so put in what the undo needs: a payment
     number, a booking number. Where a field is also one of the step's arguments, the receipt counts.
+
     The receipt stays in Temporal's history, where everybody with access can read it. Never put in a
-    password, a key or a card number.
+    password, a key or a card number: the agent and the company that runs the language model can
+    read long numbers.
     """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
