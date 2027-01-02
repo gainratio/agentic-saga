@@ -28,7 +28,7 @@ MODULE = ROOT / ".dagger" / "src" / "agentic_saga_ci" / "main.py"
 CONFIG = ROOT / "dagger.json"
 PYPROJECT = ROOT / ".dagger" / "pyproject.toml"
 WORKFLOWS = ROOT / ".github" / "workflows"
-FOUNDATION_SHA = "8420264d5560b0817579d9c5323ae3a69ce4558d"
+FOUNDATION_SHA = "03e7c5cb184e3b91fafa1ee65b87e4e0da3df185"
 #: Actions the ingress workflows may use. Owners stay allow-listed; SHAs are a property, not a copy.
 CHECKOUT_ACTION = "actions/checkout"
 DAGGER_ACTION = "dagger/dagger-for-github"
