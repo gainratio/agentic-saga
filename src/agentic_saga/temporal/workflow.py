@@ -48,9 +48,10 @@ PROVIDER_BUSY = "provider_busy"
 _LONGEST_WAIT_SECONDS = 60
 _ONE_TRY = RetryPolicy(maximum_attempts=1)
 _TOOL_RETRY = RetryPolicy(maximum_attempts=2)
-# Runs started before 0.3.0 undid finished work when the agent went silent. Those that already did
-# must replay that way; Temporal tells them apart by this name.
-_FINISHED_WORK_STANDS = "finished-work-stands"
+# What 0.3.0 does differently. A run that already went the old way must replay that way, and
+# Temporal tells the two apart by these names.
+_FINISHED_WORK_STANDS = "finished-work-stands"  # It was undone when the agent went silent.
+_LATE_ANSWERS_ARE_TOLD = "late-answers-are-told"  # The run closed while one was being checked.
 
 
 @workflow.defn(name="agentic_saga.workflow")
@@ -72,7 +73,8 @@ class AgenticSagaWorkflow:
         self._start(saga)
         state = await self._run_turns(saga.max_agent_turns)
         # Somebody whose approval came too late still gets told so before the run closes.
-        await workflow.wait_condition(workflow.all_handlers_finished)
+        if not workflow.all_handlers_finished() and workflow.patched(_LATE_ANSWERS_ARE_TOLD):
+            await workflow.wait_condition(workflow.all_handlers_finished)
         return state
 
     async def _run_turns(self, limit: int) -> WorkflowState:

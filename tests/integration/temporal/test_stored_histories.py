@@ -40,5 +40,6 @@ async def test_a_run_started_on_an_older_version_still_replays(run: str) -> None
 def test_there_are_stored_runs_to_replay() -> None:
     assert list(_RUNS) == [
         "v0.2.0/answered_by_a_person",
+        "v0.2.0/closed_while_a_second_answer_was_checked",
         "v0.2.0/refunded_after_everything_was_done",
     ]
