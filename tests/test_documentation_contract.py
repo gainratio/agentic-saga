@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TypeAliasType, get_args
 
 from agentic_saga import temporal
+from agentic_saga.contracts.outcomes import EffectOutcome, ReconciliationOutcome
 from agentic_saga.temporal import workflow
 
 ROOT = Path(__file__).parents[1]
@@ -71,6 +73,19 @@ def test_integration_guide_explains_agent_compensation_and_human_boundary() -> N
     assert all(value in guide for value in required)
 
 
+def test_integration_guide_names_every_answer_a_step_can_give() -> None:
+    guide = _read("docs/integration.md")
+    answers = (*_answers(EffectOutcome), *_answers(ReconciliationOutcome))
+
+    assert len(answers) == 9
+    assert [name for name in answers if f"`{name}" not in guide] == []
+
+
+def _answers(outcome: TypeAliasType) -> tuple[str, ...]:
+    union, *_ = get_args(outcome.__value__)
+    return tuple(answer.__name__ for answer in get_args(union))
+
+
 def test_temporal_safety_contract_names_the_public_functions() -> None:
     contract = _read("docs/temporal-safety-contract.md")
     required = (
@@ -108,6 +123,7 @@ def test_operations_freezes_delivery_and_human_resolution_boundaries() -> None:
 
 def test_docs_promise_the_retries_and_the_time_limit_the_workflow_uses() -> None:
     assert workflow._TOOL_RETRY.maximum_attempts == 2
+    assert workflow._TOOL_RETRY.initial_interval.total_seconds() == 1
     assert workflow._AGENT_RETRY.maximum_attempts == 1
     assert workflow._TIMEOUT.total_seconds() == 30
 
@@ -116,7 +132,7 @@ def test_docs_promise_the_retries_and_the_time_limit_the_workflow_uses() -> None
     assert "the same request is sent once more, with the same ID" in readme
     assert "one failed call to the AI while it picks a step ends the job" in readme
     assert "It can't run a step longer than 30 seconds" in readme
-    assert "Sends it once more with the same ID" in guide
+    assert "Sends it once more with the same ID, a second later" in guide
     assert "It doesn't ask the AI again" in guide
     assert "takes longer than 30 seconds" in guide
 
